@@ -2,6 +2,16 @@
 
 面向 **Antigravity 桌面端与 `agy` CLI** 的 [Magpie](https://usemagpie.ai) 页面插件：提供多账号本地库、分组管理、纯官方 `agy` CLI 额度体检与钥匙串安全切号。
 
+![AGY Switcher 界面预览](https://raw.githubusercontent.com/Heiheiaoo/magpie-agy-switcher/main/docs/preview.jpg)
+
+> [!CAUTION]
+> **风险提示与免责声明（请务必阅读）**
+>
+> - 本插件为**非官方第三方工具**，与 Google、Antigravity 及 Magpie 官方无任何关联。
+> - 在同一台设备或同一 IP 下管理、频繁切换多个 Google / Antigravity 账号，或批量刷新账号额度，**均可能触发 Google 风控机制，存在要求二次验证、功能受限、掉订阅乃至永久封号的风险**。
+> - 尽管本插件仅调用本机官方 `agy` CLI、不包含任何模型反代逻辑也不做后台静默轮询，但**仍无法保证绝对安全或零封号风险**。
+> - **本插件按“现状”免费提供，使用本插件产生的一切后果（包括但不限于触发验证、账号受限、掉订阅、封号或数据损失等）均由使用者自行承担，与插件作者无关。** 如无法接受上述风险，请勿安装或使用。
+
 > **定位说明**：本插件**不是**模型 Provider，也**不包含**任何 HTTP 反代逻辑。与侧重只读看额度的 `magpie-agy-usage` 及提供模型接入的 `@magpie-community/opencode-agy-cli-auth` 不同，本插件专注于 **Antigravity 桌面端与 `agy` CLI 的多账号本地管理与一键安全切号**。
 
 ## 核心功能
@@ -61,7 +71,16 @@ npm start
 
 ## English Overview
 
-**AGY Switcher (`magpie-agy-switcher`)** is a local-first [Magpie](https://usemagpie.ai) page plugin for managing and safely switching multiple **Antigravity Desktop & `agy` CLI** accounts.
+**AGY Switcher (`magpie-agy-switcher`)** is an unofficial, local-first [Magpie](https://usemagpie.ai) page plugin for managing and switching multiple **Antigravity Desktop & `agy` CLI** accounts.
+
+### Risk Warning & Disclaimer
+
+- This is an **unofficial third-party plugin** and is not affiliated with Google, Antigravity, or Magpie.
+- Managing, switching, or batch-refreshing multiple Google / Antigravity accounts on the same device or IP **carries a risk of triggering Google anti-abuse checks, verification prompts, subscription loss, service restriction, or permanent account suspension/ban**.
+- Although this plugin invokes only the official local `agy` CLI with no reverse proxy and no background polling, **zero ban risk cannot be guaranteed**.
+- **Use strictly at your own risk.** Provided "as is" under the MIT License; **the author assumes no responsibility or liability for any account verification, restriction, suspension, ban, subscription loss, or data loss resulting from the use of this plugin.**
+
+### Key Highlights
 
 - **Not a model provider or reverse proxy**: Unlike read-only quota monitors (`magpie-agy-usage`) or ACP providers (`@magpie-community/opencode-agy-cli-auth`), AGY Switcher focuses on multi-account organization, drag-sortable groups, on-demand official `agy` CLI quota/tier checks, and atomic Keychain switching.
 - **Official CLI only**: Uses isolated virtual `HOME` directories to run official `agy usage --json`, `agy acp` handshake (no chat prompts), and `agy acp --login`. Never sends OAuth tokens directly to internal Google endpoints and never runs background polling.

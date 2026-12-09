@@ -43,8 +43,8 @@
   "magpie": {
     "name": "AGY Switcher",
     "summary": {
-      "en": "Local multi-account switcher and quota manager page for Antigravity Desktop and agy CLI (not a model provider or reverse proxy): drag-sortable groups, PRO/ULTRA/FREE filters, manual official `agy` CLI streaming quota/tier patrol, atomic Keychain switching with backup/rollback and optional Desktop restart, isolated official Google login, universal JSON export, and opt-in read-only local migration. Runs a zero-dependency local service on 127.0.0.1:37429 gated by a per-start token and Host/Origin checks; never calls Google APIs directly and never polls in the background.",
-      "zh": "面向 Antigravity 桌面端与 `agy` CLI 的本地多账号切号与配额管理页（非模型 Provider、无反代）：支持分组拖拽排序、PRO/ULTRA/FREE 筛选、纯官方 `agy` CLI 按需流式体检、带自动备份与回滚的钥匙串安全切号与桌面端优雅重启、官方隔离登录、通用 JSON 导出及勾选式只读迁移。自带零依赖本机服务（默认监听 127.0.0.1:37429），采用每次启动随机口令与 Host/Origin 校验保护；不直调 Google 内部接口，也不在后台静默轮询。"
+      "en": "Unofficial local multi-account switcher and quota manager page for Antigravity Desktop and agy CLI (not a model provider or reverse proxy): drag-sortable groups, PRO/ULTRA/FREE filters, manual official `agy` CLI streaming quota/tier patrol, atomic Keychain switching with backup/rollback and optional Desktop restart, isolated official Google login, universal JSON export, and opt-in read-only local migration. Runs a zero-dependency local service on 127.0.0.1:37429 gated by a per-start token and Host/Origin checks; never calls Google APIs directly and never polls in the background. Note: managing or switching multiple accounts carries a risk of Google verification, restriction, or ban—use at your own risk; the author bears no liability.",
+      "zh": "非官方工具：面向 Antigravity 桌面端与 `agy` CLI 的本地多账号切号与配额管理页（非模型 Provider、无反代），支持分组拖拽排序、PRO/ULTRA/FREE 筛选、纯官方 `agy` CLI 按需流式体检、带自动备份与回滚的钥匙串安全切号与桌面端优雅重启、官方隔离登录、通用 JSON 导出及勾选式只读迁移。自带零依赖本机服务（默认监听 127.0.0.1:37429），采用每次启动随机口令与 Host/Origin 校验保护；不直调 Google 内部接口，也不在后台静默轮询。风险提示：多账号切换与批量刷新存在触发验证、受限、掉订阅或封号风险，使用后果自负，与作者无关。"
     },
     "page": {
       "title": "AGY",
