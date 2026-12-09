@@ -73,7 +73,6 @@ npm start
 - **灵感与参考致谢**：
   - [Magpie](https://github.com/yetone/magpie) 与 [magpie-community/plugins](https://github.com/magpie-community/plugins)：参考了 Magpie Page 插件架构、主题变量同步、本地回环服务鉴权范式，以及 `agy-cli` 插件坚持仅调用本机官方 `agy` CLI 的低风控设计思路。
   - [jlcodes99/cockpit-tools](https://github.com/jlcodes99/cockpit-tools)：参考了账号配额卡片的直观排布与分组管理体验，并支持从其本地分组配置只读迁移。
-  - [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)：参考了多账号筛选排序与批量巡检交互思路，并支持通用 JSON 导出格式与本地账号库只读迁移。
 - 以上致谢项目均为各自独立的开源项目并遵循其原有许可证；本插件所有代码均为独立实现，与上述项目作者无隶属关系。
 
 ---
@@ -106,7 +105,6 @@ magpie plugin add magpie-agy-switcher
 - **Acknowledgements & Inspiration**:
   - [Magpie](https://github.com/yetone/magpie) & [magpie-community/plugins](https://github.com/magpie-community/plugins): Page plugin architecture, theme token syncing, loopback service security pattern, and the official local `agy` CLI approach used by `agy-cli`.
   - [jlcodes99/cockpit-tools](https://github.com/jlcodes99/cockpit-tools): Quota card layout and group workflow inspiration, plus opt-in read-only local group migration compatibility.
-  - [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager): Multi-account filtering/sorting/patrol workflow inspiration, universal JSON export compatibility, and opt-in read-only local store migration.
 - All credited projects remain independent open-source projects under their respective licenses; this plugin is independently implemented and not affiliated with their maintainers.
 
 ## License
