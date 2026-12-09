@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="agy-switcher-key" content="__AGY_SWITCHER_TOKEN_PLACEHOLDER__">
+  <title>AGY</title>
+  <link rel="stylesheet" href="style.css?v=44">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 单行固定顶栏（无下边框线）：左侧（视图 + 权益 + 排序）｜ 中间居中（分组）｜ 右侧（搜索 + 图标操作） -->
+    <header class="deck-header">
+      <div class="header-bar">
+        <div class="header-controls">
+          <div class="view-pair" role="group" aria-label="视图模式">
+            <button type="button" class="ghost-btn view-opt" data-view="grid" aria-pressed="true" aria-label="卡片视图" title="卡片视图">
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true">
+                <rect x="2.5" y="2.5" width="5.2" height="5.2" rx="1.2"/><rect x="10.3" y="2.5" width="5.2" height="5.2" rx="1.2"/>
+                <rect x="2.5" y="10.3" width="5.2" height="5.2" rx="1.2"/><rect x="10.3" y="10.3" width="5.2" height="5.2" rx="1.2"/>
+              </svg>
+            </button>
+            <button type="button" class="ghost-btn view-opt" data-view="list" aria-pressed="false" aria-label="列表视图" title="列表视图">
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true">
+                <path d="M6 4.5h9.5M6 9h9.5M6 13.5h9.5" stroke-linecap="round"/>
+                <circle cx="3.2" cy="4.5" r=".9" fill="currentColor"/><circle cx="3.2" cy="9" r=".9" fill="currentColor"/><circle cx="3.2" cy="13.5" r=".9" fill="currentColor"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="cmenu" id="tier-menu">
+            <button type="button" id="tier-trigger" class="cmenu-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="tier-list" title="按账号权益筛选">
+              <span id="tier-trigger-label">全部权益</span>
+              <svg class="cmenu-chev" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div id="tier-list" class="cmenu-pop" role="listbox" aria-label="按账号权益筛选" hidden></div>
+          </div>
+
+          <div class="sort-pair">
+            <div class="cmenu" id="sort-menu">
+              <button type="button" id="sort-trigger" class="cmenu-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="sort-list" title="排序方式">
+                <span id="sort-trigger-label">综合配额</span>
+                <svg class="cmenu-chev" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div id="sort-list" class="cmenu-pop" role="listbox" aria-label="排序方式" hidden></div>
+            </div>
+            <button type="button" id="btn-sort-dir" class="ghost-btn sort-dir-btn" aria-label="切换升降序" title="切换升降序">
+              <svg id="sort-dir-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+                <path d="M10 15V5m0 0-3.2 3.2M10 5l3.2 3.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <nav class="group-tabs-scroll" aria-label="账号分组">
+          <div class="group-tabs-center">
+            <div id="group-tabs" class="group-tabs" role="tablist"></div>
+            <button type="button" id="btn-manage-groups" class="tab-add-btn" aria-label="新建或管理分组" title="新建 / 管理分组">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </nav>
+
+        <div class="header-right-pack">
+          <div class="search-field">
+            <div class="search-box">
+              <svg class="search-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.8"/><path d="m13.6 13.6 3.6 3.6" stroke-linecap="round"/>
+              </svg>
+              <label class="sr-only" for="search-input">搜索账号</label>
+              <input id="search-input" type="search" placeholder="搜索…" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="header-actions" role="toolbar" focusgroup="toolbar wrap" aria-label="其他操作">
+            <button type="button" id="btn-privacy" class="ghost-btn" aria-pressed="false" aria-label="隐私打码" title="隐藏 / 显示完整邮箱">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true">
+                <path d="M2.5 10s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5Z"/><circle cx="10" cy="10" r="2.2"/>
+              </svg>
+            </button>
+
+            <button type="button" id="btn-refresh-bar" class="ghost-btn" aria-label="手动刷新额度" title="手动刷新（有勾选刷选中，否则刷当前筛选）">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+                <path d="M16 10a6 6 0 1 1-1.5-4M16 4v3.5h-3.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+
+            <button type="button" id="btn-export-bar" class="ghost-btn" aria-label="批量导出或分享" title="导出 / 分享">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true">
+                <path d="M10 13V4m0 0-3 3m3-3 3 3M4 13.5v1.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+
+            <button type="button" id="btn-recycle" class="ghost-btn recycle-btn" aria-label="回收站" title="回收站">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true">
+                <path d="M4.5 6h11M8 6V4.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6m-6.5 0 .7 9.5a1.5 1.5 0 0 0 1.5 1.4h4.6a1.5 1.5 0 0 0 1.5-1.4L14.5 6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span id="recycle-count" class="bin-count" hidden>0</span>
+            </button>
+
+            <button type="button" id="btn-add" class="add-btn" aria-label="添加或导入账号" title="添加 / 导入账号">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M8 3.2v9.6M3.2 8h9.6" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- 中间独立无滚动条滚动区 -->
+    <div id="app-viewport" class="app-viewport">
+      <div class="page">
+        <!-- 引导 / 提醒条 -->
+        <div id="env-banner" class="env-banner" hidden></div>
+
+        <!-- 主内容区：3 列全宽 4 行配额紧凑卡片 / 高密度表格列表 -->
+        <main id="account-container" class="accounts view-grid" aria-label="Antigravity 账号列表"></main>
+      </div>
+    </div>
+
+    <!-- 固定在窗口底部的分页栏 -->
+    <nav id="pagination-bar" class="pagination-bar" aria-label="分页导航" hidden></nav>
+  </div>
+
+  <!-- 底部磨砂悬浮操作岛（选中任意账号或按 ⌘A 时平滑浮出，平时零占位） -->
+  <div id="selection-island" class="selection-island" role="region" aria-label="批量操作" hidden>
+    <label class="island-check" title="全选 / 取消当前页">
+      <input type="checkbox" id="island-check-page" class="card-check" aria-label="全选当前页">
+      <span>本页</span>
+    </label>
+    <button type="button" id="island-select-all" class="island-link" hidden>全选全部</button>
+    <span id="batch-count" class="island-count">已选 0</span>
+    <span class="island-sep" aria-hidden="true"></span>
+    <div class="island-actions">
+      <button type="button" class="island-btn" id="batch-refresh" aria-label="刷新选中" title="手动刷新选中账号">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.5-4M16 4v3.5h-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="island-btn" id="batch-group" aria-label="移动分组" title="批量移动分组">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h3.2l1.6 1.8H15a1.5 1.5 0 0 1 1.5 1.5v5.7A1.5 1.5 0 0 1 15 15.5H5a1.5 1.5 0 0 1-1.5-1.5v-7.5Z" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="island-btn" id="batch-export" aria-label="批量导出" title="批量导出 / 分享">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 13V4m0 0-3 3m3-3 3 3M4 13.5v1.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="island-btn danger" id="batch-delete" aria-label="移入回收站" title="批量移入回收站">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4.5 6h11M8 6V4.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6m-6.5 0 .7 9.5a1.5 1.5 0 0 0 1.5 1.4h4.6a1.5 1.5 0 0 0 1.5-1.4L14.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <span class="island-sep" aria-hidden="true"></span>
+    <button type="button" class="island-btn" id="batch-clear" aria-label="取消选择" title="取消选择 (Esc)">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+
+  <!-- 底部磨砂悬浮体检进度条（批量低风控体检进行中浮出，随时可停止） -->
+  <div id="refresh-island" class="refresh-island" role="status" aria-live="polite" hidden>
+    <span class="patrol-spin" aria-hidden="true">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 10a6 6 0 1 1-1.5-4M16 4v3.5h-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </span>
+    <span id="patrol-progress-text" class="patrol-text">体检中 0 / 0</span>
+    <span id="patrol-stats" class="patrol-stats"></span>
+    <span class="island-sep" aria-hidden="true"></span>
+    <button type="button" id="btn-stop-refresh" class="patrol-stop-btn">停止</button>
+    <span class="patrol-bar-track" aria-hidden="true"><span id="patrol-bar-fill" class="patrol-bar-fill" style="width:0%"></span></span>
+  </div>
+
+  <!-- 无障碍状态通知与 Toast -->
+  <p id="live-status" class="sr-only" role="status" aria-live="polite"></p>
+  <div id="toast-host" class="toast-host" aria-hidden="true"></div>
+
+  <!-- 弹窗 1：添加 / 导入账号（官方登录 | 粘贴 Token/JSON | 一键迁移本机） -->
+  <dialog id="dialog-add" tabindex="-1" autofocus closedby="any" aria-labelledby="add-title">
+    <div class="modal-head">
+      <h1 id="add-title">添加 / 导入账号</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+
+    <div class="modal-body">
+      <div class="modal-seg" role="tablist" aria-label="添加方式">
+        <button type="button" class="seg-tab active" data-add-tab="login" role="tab" aria-selected="true">官方 Google 登录</button>
+        <button type="button" class="seg-tab" data-add-tab="manual" role="tab" aria-selected="false">粘贴 Token / JSON</button>
+        <button type="button" class="seg-tab" data-add-tab="local" role="tab" aria-selected="false">一键迁移本机</button>
+      </div>
+
+      <div class="tab-panel" data-add-panel="login">
+        <div class="field-row">
+          <label for="login-url">1. 登录链接</label>
+          <div class="copy-line">
+            <input id="login-url" type="text" readonly placeholder="正在获取官方登录链接…">
+            <button type="button" class="btn secondary" id="btn-open-login-url" disabled>打开</button>
+            <button type="button" class="btn secondary" id="btn-copy-login-url" disabled>复制</button>
+            <button type="button" class="btn secondary" id="btn-retry-login" hidden>重试</button>
+          </div>
+        </div>
+        <div class="field-row">
+          <label for="login-code">2. 授权码 / 回调链接</label>
+          <input id="login-code" type="text" placeholder="粘贴授权码或回调 URL">
+        </div>
+        <div class="field-row">
+          <label for="login-group-btn">加入分组</label>
+          <div class="cmenu cmenu-field" id="login-group" data-value="">
+            <button type="button" id="login-group-btn" class="cmenu-trigger cmenu-field-trigger" aria-haspopup="listbox" aria-expanded="false">
+              <span class="cmenu-label">不分组</span>
+              <svg class="cmenu-chev" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="cmenu-pop cmenu-fixed" role="listbox" aria-label="加入分组" hidden></div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn secondary" data-close>取消</button>
+          <button type="button" class="btn primary" id="btn-finish-login" disabled>完成登录</button>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-add-panel="manual" hidden>
+        <div class="field-row">
+          <label for="import-group-btn">导入到分组</label>
+          <div class="cmenu cmenu-field" id="import-group" data-value="">
+            <button type="button" id="import-group-btn" class="cmenu-trigger cmenu-field-trigger" aria-haspopup="listbox" aria-expanded="false">
+              <span class="cmenu-label">不分组</span>
+              <svg class="cmenu-chev" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="cmenu-pop cmenu-fixed" role="listbox" aria-label="导入到分组" hidden></div>
+          </div>
+        </div>
+        <div class="field-row">
+          <label class="sr-only" for="import-text">Token 或 JSON</label>
+          <textarea id="import-text" rows="6" spellcheck="false" placeholder='[{"email":"user@gmail.com","refresh_token":"1//..."}]&#10;或每行粘贴一个 1//...'></textarea>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn secondary" data-close>取消</button>
+          <button type="button" class="btn primary" id="btn-do-manual-import">导入</button>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-add-panel="local" hidden>
+        <div id="local-sources-box" class="source-list"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn secondary" data-close>取消</button>
+          <button type="button" class="btn primary" id="btn-do-local-import" disabled>请选择来源</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 2：单号 / 批量 分享与导出 -->
+  <dialog id="dialog-export" tabindex="-1" autofocus closedby="any" aria-labelledby="export-title">
+    <div class="modal-head">
+      <h1 id="export-title">导出账号</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field-row">
+        <label class="sr-only" for="export-preview">导出 JSON</label>
+        <textarea id="export-preview" rows="9" readonly spellcheck="false"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn secondary" data-close>关闭</button>
+        <button type="button" class="btn primary" id="btn-copy-export">一键复制</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 3：编辑账号（备注 / 分组 / 独立代理） -->
+  <dialog id="dialog-edit" tabindex="-1" autofocus closedby="any" aria-labelledby="edit-title">
+    <div class="modal-head">
+      <h1 id="edit-title">编辑账号</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div id="edit-form" class="modal-body">
+      <p id="edit-email" class="mono-pill"></p>
+      <div class="field-row">
+        <label for="edit-note">备注</label>
+        <input id="edit-note" type="text" placeholder="输入备注">
+      </div>
+      <div class="field-row">
+        <label for="edit-group-btn">所属分组</label>
+        <div class="cmenu cmenu-field" id="edit-group" data-value="">
+          <button type="button" id="edit-group-btn" class="cmenu-trigger cmenu-field-trigger" aria-haspopup="listbox" aria-expanded="false">
+            <span class="cmenu-label">不分组</span>
+            <svg class="cmenu-chev" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="cmenu-pop cmenu-fixed" role="listbox" aria-label="所属分组" hidden></div>
+        </div>
+      </div>
+      <div class="field-row">
+        <label for="edit-proxy">独立代理</label>
+        <input id="edit-proxy" type="text" placeholder="留空跟随系统，填 direct 强制直连">
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn secondary" data-close>取消</button>
+        <button type="button" id="btn-save-edit" class="btn primary">保存</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 4：分组管理 -->
+  <dialog id="dialog-groups" tabindex="-1" autofocus closedby="any" aria-labelledby="groups-title">
+    <div class="modal-head">
+      <h1 id="groups-title">管理账号分组</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="group-create-form" class="inline-form">
+        <label class="sr-only" for="new-group-name">新分组名称</label>
+        <input id="new-group-name" type="text" placeholder="输入新分组名">
+        <button type="button" id="btn-create-group" class="btn primary">新建分组</button>
+      </div>
+      <div id="groups-manage-list" class="manage-list"></div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 5：批量移动到分组 -->
+  <dialog id="dialog-batch-group" tabindex="-1" autofocus closedby="any" aria-labelledby="batch-group-title">
+    <div class="modal-head">
+      <h1 id="batch-group-title">批量移动到分组</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div id="batch-group-form" class="modal-body">
+      <div class="field-row">
+        <label for="batch-group-select-btn">目标分组</label>
+        <div class="cmenu cmenu-field" id="batch-group-select" data-value="">
+          <button type="button" id="batch-group-select-btn" class="cmenu-trigger cmenu-field-trigger" aria-haspopup="listbox" aria-expanded="false">
+            <span class="cmenu-label">移出分组（未分组）</span>
+            <svg class="cmenu-chev" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="cmenu-pop cmenu-fixed" role="listbox" aria-label="目标分组" hidden></div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn secondary" data-close>取消</button>
+        <button type="button" id="btn-confirm-batch-group" class="btn primary">确认移动</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 6：账号详情 -->
+  <dialog id="dialog-detail" tabindex="-1" autofocus closedby="any" aria-labelledby="detail-title">
+    <div class="modal-head">
+      <h1 id="detail-title">账号详情</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div id="detail-body" class="modal-body"></div>
+  </dialog>
+
+  <!-- 弹窗 7：回收站 -->
+  <dialog id="dialog-recycle" tabindex="-1" autofocus closedby="any" aria-labelledby="recycle-title">
+    <div class="modal-head">
+      <h1 id="recycle-title">回收站</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="recycle-list" class="manage-list"></div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 8：通用确认弹窗 -->
+  <dialog id="dialog-confirm" tabindex="-1" autofocus closedby="closerequest" aria-labelledby="confirm-title">
+    <div class="modal-head">
+      <h1 id="confirm-title">请确认操作</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <p id="confirm-message" class="hint"></p>
+      <div class="modal-actions">
+        <button type="button" data-confirm-val="cancel" class="btn secondary">取消</button>
+        <button type="button" data-confirm-val="extra" id="confirm-extra-btn" class="btn secondary" hidden>仅写入钥匙串</button>
+        <button type="button" data-confirm-val="ok" id="confirm-ok-btn" class="btn primary">继续</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 9：批量体检设置 -->
+  <dialog id="dialog-refresh" tabindex="-1" autofocus closedby="any" aria-labelledby="refresh-title">
+    <div class="modal-head">
+      <h1 id="refresh-title">批量体检</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="refresh-scope-wrap" class="field-row">
+        <label id="refresh-scope-label">体检范围</label>
+        <div id="refresh-scope-seg" class="scope-seg" role="radiogroup" aria-label="体检范围">
+          <button type="button" class="scope-opt" data-refresh-scope="all" aria-checked="true">全部 <span id="scope-cnt-all" class="cnt">0</span></button>
+          <button type="button" class="scope-opt" data-refresh-scope="stale12h" aria-checked="false">12h 未刷 <span id="scope-cnt-12h" class="cnt">0</span></button>
+          <button type="button" class="scope-opt" data-refresh-scope="stale24h" aria-checked="false">24h 未刷 <span id="scope-cnt-24h" class="cnt">0</span></button>
+        </div>
+        <label class="patrol-check" id="refresh-skip-abnormal-wrap">
+          <input type="checkbox" id="refresh-skip-abnormal" class="card-check">
+          <span>跳过异常号（<span id="refresh-abnormal-cnt">0</span> 个）</span>
+        </label>
+      </div>
+      <p id="refresh-selected-pill" class="mono-pill" hidden></p>
+
+      <div class="field-row">
+        <label>体检模式</label>
+        <div class="mode-cards" role="radiogroup" aria-label="体检模式">
+          <button type="button" class="mode-card" data-refresh-mode="smart" aria-checked="true">
+            <div class="mode-card-head">
+              <strong>智能体检</strong>
+              <span class="tier-tag pro">推荐</span>
+            </div>
+            <p>查配额与异常状态，窗口变化时自动核对订阅。</p>
+          </button>
+          <button type="button" class="mode-card" data-refresh-mode="always" aria-checked="false">
+            <div class="mode-card-head">
+              <strong>深度核对订阅</strong>
+            </div>
+            <p>逐个核对全部账号的 ULTRA / PRO / FREE 档位。</p>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn secondary" data-close>取消</button>
+        <button type="button" id="btn-start-patrol" class="btn primary">开始体检</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 10：体检变更报告 -->
+  <dialog id="dialog-patrol-report" tabindex="-1" autofocus closedby="any" aria-labelledby="patrol-report-title">
+    <div class="modal-head">
+      <h1 id="patrol-report-title">体检结果</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <div id="patrol-report-body" class="modal-body"></div>
+  </dialog>
+
+  <script src="app.js?v=44"></script>
+</body>
+</html>

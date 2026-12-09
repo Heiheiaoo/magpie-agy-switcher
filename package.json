@@ -1,0 +1,69 @@
+{
+  "name": "magpie-agy-switcher",
+  "version": "0.1.0",
+  "description": "AGY Switcher for Magpie: local multi-account switcher, drag-sortable groups, and official agy CLI quota manager for Antigravity Desktop and agy CLI.",
+  "author": "Heiheiaoo <https://github.com/Heiheiaoo>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Heiheiaoo/magpie-agy-switcher.git"
+  },
+  "homepage": "https://github.com/Heiheiaoo/magpie-agy-switcher#readme",
+  "bugs": {
+    "url": "https://github.com/Heiheiaoo/magpie-agy-switcher/issues"
+  },
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "serve.mjs",
+    "lib",
+    "page",
+    "ui",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "antigravity",
+    "agy",
+    "switcher",
+    "accounts",
+    "quota"
+  ],
+  "magpie": {
+    "name": "AGY Switcher",
+    "summary": {
+      "en": "Local multi-account switcher and quota manager page for Antigravity Desktop and agy CLI (not a model provider or reverse proxy): drag-sortable groups, PRO/ULTRA/FREE filters, manual official `agy` CLI streaming quota/tier patrol, atomic Keychain switching with backup/rollback and optional Desktop restart, isolated official Google login, universal JSON export, and opt-in read-only local migration. Runs a zero-dependency local service on 127.0.0.1:37429 gated by a per-start token and Host/Origin checks; never calls Google APIs directly and never polls in the background.",
+      "zh": "面向 Antigravity 桌面端与 `agy` CLI 的本地多账号切号与配额管理页（非模型 Provider、无反代）：支持分组拖拽排序、PRO/ULTRA/FREE 筛选、纯官方 `agy` CLI 按需流式体检、带自动备份与回滚的钥匙串安全切号与桌面端优雅重启、官方隔离登录、通用 JSON 导出及勾选式只读迁移。自带零依赖本机服务（默认监听 127.0.0.1:37429），采用每次启动随机口令与 Host/Origin 校验保护；不直调 Google 内部接口，也不在后台静默轮询。"
+    },
+    "page": {
+      "title": "AGY",
+      "titles": {
+        "en": "AGY",
+        "zh": "AGY",
+        "zh-TW": "AGY"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 37429,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 37429
+    },
+    "permissions": [],
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzI1NjNlYiIvPjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzA2YjZkNCIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSJ1cmwoI2cpIi8+PHBhdGggZD0iTTMyIDE0TDE4IDQ4aDdsMy4yLTguNWg3LjZMMzkgNDhoN0wzMiAxNHptLTIgMTkuNWwyLTYgMiA2aC00eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg=="
+  }
+}
