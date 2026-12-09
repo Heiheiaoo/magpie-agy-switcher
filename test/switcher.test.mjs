@@ -404,10 +404,13 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
     });
     assert.equal(emptyImp.status, 400);
 
-    // 10. static path traversal guard, settings whitelist, and agyPath executable validation
+    // 10. static path traversal guard, malformed URL (// -> 400), settings whitelist, and agyPath executable validation
     const trav = await fetch(`${base}/../package.json`);
     assert.equal(trav.status, 404);
     assert.equal(trav.headers.get("access-control-allow-origin"), null);
+    const badSlash = await rawHttp(srv.port, "//");
+    assert.equal(badSlash.status, 400);
+    assert.equal(badSlash.headers["access-control-allow-origin"], undefined);
     const setRes = await fetch(`${base}/api/settings`, {
       method: "PATCH",
       headers,
@@ -572,6 +575,7 @@ test("parseDesktopLaunchArgs & buildDesktopOpenCommand handle agy-powertools fla
   assert.throws(() => parseDesktopLaunchArgs('--gpu-launcher="sh -c whoami"'), /禁止使用启动参数/);
   assert.throws(() => parseDesktopLaunchArgs("--renderer-cmd-prefix /bin/sh"), /禁止使用启动参数/);
   assert.throws(() => parseDesktopLaunchArgs("--browser-subprocess-path=/bin/sh"), /禁止使用启动参数/);
+  assert.throws(() => parseDesktopLaunchArgs("--js-flags=--expose-gc"), /禁止使用启动参数/);
   assert.throws(() => parseDesktopLaunchArgs("--eval=process.exit()"), /禁止使用启动参数/);
   assert.throws(() => parseDesktopLaunchArgs("-r /tmp/hook.js"), /禁止使用启动参数/);
   assert.throws(() => parseDesktopLaunchArgs("--inspect=0.0.0.0:9229"), /禁止使用启动参数/);
@@ -645,8 +649,9 @@ test("Windows keyring, process detection, and agy.exe discovery helpers", () => 
   assert.deepEqual(single.appPids, [4000]);
   assert.equal(single.appExePath, "D:\\Apps\\Antigravity\\Antigravity.exe");
 
-  const multi = parseWindowsProcessList(
+  const tree = parseWindowsProcessList(
     JSON.stringify([
+      { ProcessId: 4000, ParentProcessId: 100, Name: "Antigravity.exe", ExecutablePath: "D:\\Apps\\Antigravity\\Antigravity.exe", CommandLine: '"D:\\Apps\\Antigravity\\Antigravity.exe"' },
       { ProcessId: 4001, ParentProcessId: 4000, Name: "Antigravity.exe", ExecutablePath: "D:\\Apps\\Antigravity\\Antigravity.exe", CommandLine: "Antigravity.exe --type=renderer" },
       { ProcessId: 4002, ParentProcessId: 1, Name: "Antigravity.exe", ExecutablePath: "C:\\Antigravity Manager\\Antigravity.exe", CommandLine: "Antigravity Manager" },
       { ProcessId: 5001, ParentProcessId: 1, Name: "agy.exe", ExecutablePath: "C:\\bin\\agy.exe", CommandLine: "agy.exe --bg-updater" },
@@ -655,14 +660,34 @@ test("Windows keyring, process detection, and agy.exe discovery helpers", () => 
     ]),
     9999
   );
-  assert.equal(multi.appRunning, false);
-  assert.deepEqual(multi.agyPids, [5003]);
+  assert.equal(tree.appRunning, true);
+  assert.deepEqual(tree.appPids, [4000]);
+  assert.deepEqual(tree.allAppPids, [4000, 4001]);
+  assert.deepEqual(tree.agyPids, [5003]);
 
-  // 4. findWindowsDesktopBinary prioritizes live hintPath over standard install dirs
+  const onlyManager = parseWindowsProcessList(
+    JSON.stringify([
+      { ProcessId: 4002, ParentProcessId: 1, Name: "Antigravity.exe", ExecutablePath: "C:\\Antigravity Manager\\Antigravity.exe", CommandLine: "Antigravity Manager" },
+    ]),
+    9999
+  );
+  assert.equal(onlyManager.appRunning, false);
+
+  // 4. findWindowsDesktopBinary prioritizes live hintPath and discovers custom drive via PATH
   const customHint = "D:\\Apps\\Antigravity\\Antigravity.exe";
   assert.equal(
     findWindowsDesktopBinary(customHint, { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "C:\\Users\\u", (p) => p === customHint),
     customHint
+  );
+  const pathCustomExe = "E:\\Soft\\Antigravity\\Antigravity.exe";
+  assert.equal(
+    findWindowsDesktopBinary(
+      "",
+      { Path: "C:\\Windows\\System32;E:\\Soft\\Antigravity\\bin", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" },
+      "C:\\Users\\u",
+      (p) => p === pathCustomExe
+    ),
+    pathCustomExe
   );
 
   // 5. findAgyCandidates on win32 includes PATH, LOCALAPPDATA\agy\bin, Programs\Antigravity\bin, magpie-agy-cli

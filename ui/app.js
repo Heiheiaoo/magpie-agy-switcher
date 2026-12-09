@@ -1740,6 +1740,7 @@
     "--utility-cmd-prefix",
     "--ppapi-plugin-launcher",
     "--browser-subprocess-path",
+    "--js-flags",
     "--eval",
     "-e",
     "--print",

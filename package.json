@@ -1,6 +1,6 @@
 {
   "name": "magpie-agy-switcher",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "AGY Switcher for Magpie (macOS, Windows, and Linux): local multi-account switcher, drag-sortable groups, and official agy CLI quota manager for Antigravity Desktop and agy CLI.",
   "author": "Heiheiaoo <https://github.com/Heiheiaoo>",
   "license": "MIT",
