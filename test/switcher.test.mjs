@@ -673,6 +673,20 @@ test("Windows keyring, process detection, and agy.exe discovery helpers", () => 
   );
   assert.equal(onlyManager.appRunning, false);
 
+  // 3b. parseWindowsProcessList accepts direct row arrays from persistent win-helper and prioritizes HasWindow
+  const fastRows = parseWindowsProcessList(
+    [
+      { ProcessId: 6001, ParentProcessId: 0, Name: "Antigravity.exe", ExecutablePath: "D:\\Apps\\Antigravity\\Antigravity.exe", CommandLine: "", HasWindow: false },
+      { ProcessId: 6002, ParentProcessId: 0, Name: "Antigravity.exe", ExecutablePath: "D:\\Apps\\Antigravity\\Antigravity.exe", CommandLine: "", HasWindow: true },
+      { ProcessId: 6003, ParentProcessId: 0, Name: "Antigravity.exe", ExecutablePath: "C:\\Antigravity Manager\\Antigravity.exe", CommandLine: "", HasWindow: true },
+    ],
+    9999
+  );
+  assert.equal(fastRows.appRunning, true);
+  assert.deepEqual(fastRows.appPids, [6002]);
+  assert.deepEqual(fastRows.allAppPids, [6001, 6002]);
+  assert.equal(fastRows.appExePath, "D:\\Apps\\Antigravity\\Antigravity.exe");
+
   // 4. findWindowsDesktopBinary prioritizes live hintPath and discovers custom drive via PATH
   const customHint = "D:\\Apps\\Antigravity\\Antigravity.exe";
   assert.equal(
