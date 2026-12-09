@@ -204,6 +204,23 @@ html, body {
   font: 12.5px/1.42 var(--font-ui);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+img, svg, button, a {
+  -webkit-user-drag: none;
+}
+
+/* 仅对输入框、文本框、详情弹窗数据与诊断提示放开文字选中 */
+input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+textarea,
+[contenteditable="true"],
+.detail-kv dd,
+.mono-pill,
+.env-banner {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* 三段式桌面壳：顶栏固定无下边线 + 中间无滚动条平滑滚动 + 分页条固定贴底 */
