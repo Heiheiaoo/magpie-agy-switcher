@@ -311,6 +311,7 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
     const impData = await impRes.json();
     assert.equal(impData.imported, 1);
     const accId = impData.state.accounts[0].id;
+    assert.deepEqual(impData.needRefreshIds, [accId]);
 
     // 5. export single account
     const expRes = await fetch(`${base}/api/accounts/export`, {

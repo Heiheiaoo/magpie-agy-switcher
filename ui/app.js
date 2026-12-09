@@ -1296,7 +1296,7 @@
     }
   }
 
-  async function doRefreshIds(ids) {
+  async function doRefreshIds(ids, { silentStartToast = false } = {}) {
     if (!ids.length) return;
     if (ids.length > 1) {
       const fromSelected = ui.selected.size > 1 && ids.length === ui.selected.size && ids.every((id) => ui.selected.has(id));
@@ -1308,7 +1308,7 @@
     const prevTier = prevAcc?.tier || "UNKNOWN";
     ui.refreshingIds.add(id);
     renderAccounts();
-    toast("正在通过官方 agy 刷新额度与档位…");
+    if (!silentStartToast) toast("正在通过官方 agy 刷新额度与档位…");
     try {
       const res = await api("api/accounts/refresh", {
         method: "POST",
@@ -1405,6 +1405,31 @@
     btn.textContent = picked.length > 0 ? `导入已选 (${picked.length} 项)` : "请选择来源";
   }
 
+  async function refreshImportedAccounts(ids) {
+    const list = [...new Set((ids || []).filter(Boolean))];
+    if (!list.length) return;
+    if (ui.patrol) {
+      toast(`已导入 ${list.length} 个未刷新账号（当前正在巡检中，请稍后手动刷新）`, "warn");
+      return;
+    }
+    if (list.length === 1) {
+      await doRefreshIds(list, { silentStartToast: true });
+      return;
+    }
+    if (list.length <= 10) {
+      await runBatchPatrol(list, { tierMode: "always" });
+      return;
+    }
+    const c = await askConfirm(
+      "立即拉取新导入账号额度？",
+      `已导入 ${list.length} 个尚未查询配额的账号，是否立即通过官方 agy 低风控排队拉取额度与档位？`,
+      { okText: "立即体检刷新" }
+    );
+    if (c === "ok") {
+      await runBatchPatrol(list, { tierMode: "always" });
+    }
+  }
+
   async function doLocalImport() {
     const sources = $$("[data-local-source]:checked", $("#local-sources-box"))
       .map((cb) => cb.dataset.localSource)
@@ -1425,7 +1450,14 @@
       if (res.updated) parts.push(`更新 ${res.updated} 个账号`);
       if (res.groupsImported) parts.push(`导入 ${res.groupsImported} 个分组`);
       if (res.groupsAssigned) parts.push(`归组 ${res.groupsAssigned} 个账号`);
-      toast(parts.length ? `导入完成：${parts.join("，")}` : "所选来源已全部存在，无需重复导入", "ok");
+      const needIds = Array.isArray(res.needRefreshIds) ? res.needRefreshIds : [];
+      toast(
+        parts.length
+          ? `导入完成：${parts.join("，")}${needIds.length ? "，正在刷新额度…" : ""}`
+          : "所选来源已全部存在，无需重复导入",
+        "ok"
+      );
+      if (needIds.length) refreshImportedAccounts(needIds);
     } catch (err) {
       toast(`导入失败: ${err.message}`, "err");
     } finally {
@@ -2657,6 +2689,7 @@
 
     $("#btn-do-manual-import").addEventListener("click", async () => {
       const btn = $("#btn-do-manual-import");
+      const autoRefresh = Boolean($("#import-auto-refresh")?.checked);
       btn.disabled = true;
       try {
         const res = await api("api/accounts/import", {
@@ -2666,7 +2699,12 @@
         ui.state = res.state;
         $("#dialog-add").close();
         renderAll();
-        toast(`导入成功：新增 ${res.imported} 个，更新 ${res.updated} 个`, "ok");
+        const needIds = autoRefresh && Array.isArray(res.needRefreshIds) ? res.needRefreshIds : [];
+        toast(
+          `导入成功：新增 ${res.imported} 个，更新 ${res.updated} 个${needIds.length ? "，正在刷新额度…" : ""}`,
+          "ok"
+        );
+        if (needIds.length) refreshImportedAccounts(needIds);
       } catch (err) {
         toast(err.message, "err");
       } finally {

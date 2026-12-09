@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="agy-switcher-key" content="__AGY_SWITCHER_TOKEN_PLACEHOLDER__">
   <title>AGY</title>
-  <link rel="stylesheet" href="style.css?v=65">
+  <link rel="stylesheet" href="style.css?v=66">
 </head>
 <body>
   <div class="app-shell">
@@ -238,6 +238,10 @@
         <div class="field-row">
           <label class="sr-only" for="import-text">Token 或 JSON</label>
           <textarea id="import-text" rows="6" spellcheck="false" placeholder='[{"email":"user@gmail.com","refresh_token":"1//..."}]&#10;或每行粘贴一个 1//...'></textarea>
+          <label class="patrol-check">
+            <input type="checkbox" id="import-auto-refresh" class="card-check" checked>
+            <span>导入后自动查询额度与档位</span>
+          </label>
         </div>
         <div class="modal-actions">
           <button type="button" class="btn secondary" data-close>取消</button>
@@ -500,6 +504,6 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=65"></script>
+  <script src="app.js?v=66"></script>
 </body>
 </html>
