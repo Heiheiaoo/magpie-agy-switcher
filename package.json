@@ -1,7 +1,7 @@
 {
   "name": "magpie-agy-switcher",
-  "version": "0.1.0",
-  "description": "AGY Switcher for Magpie: local multi-account switcher, drag-sortable groups, and official agy CLI quota manager for Antigravity Desktop and agy CLI.",
+  "version": "1.0.0",
+  "description": "AGY Switcher for Magpie (macOS, Windows, and Linux): local multi-account switcher, drag-sortable groups, and official agy CLI quota manager for Antigravity Desktop and agy CLI.",
   "author": "Heiheiaoo <https://github.com/Heiheiaoo>",
   "license": "MIT",
   "repository": {
@@ -43,8 +43,8 @@
   "magpie": {
     "name": "AGY Switcher",
     "summary": {
-      "en": "Unofficial local multi-account switcher and quota manager page for Antigravity Desktop and agy CLI (not a model provider or reverse proxy): drag-sortable groups, PRO/ULTRA/FREE filters, manual official `agy` CLI streaming quota/tier patrol, atomic Keychain switching with backup/rollback and optional Desktop restart, isolated official Google login, universal JSON export, and opt-in read-only local migration. Runs a zero-dependency local service on 127.0.0.1:37429 gated by a per-start token and Host/Origin checks; never calls Google APIs directly and never polls in the background. Note: managing or switching multiple accounts carries a risk of Google verification, restriction, or ban—use at your own risk; the author bears no liability.",
-      "zh": "非官方工具：面向 Antigravity 桌面端与 `agy` CLI 的本地多账号切号与配额管理页（非模型 Provider、无反代），支持分组拖拽排序、PRO/ULTRA/FREE 筛选、纯官方 `agy` CLI 按需流式体检、带自动备份与回滚的钥匙串安全切号与桌面端优雅重启、官方隔离登录、通用 JSON 导出及勾选式只读迁移。自带零依赖本机服务（默认监听 127.0.0.1:37429），采用每次启动随机口令与 Host/Origin 校验保护；不直调 Google 内部接口，也不在后台静默轮询。风险提示：多账号切换与批量刷新存在触发验证、受限、掉订阅或封号风险，使用后果自负，与作者无关。"
+      "en": "Unofficial local multi-account switcher and quota manager page for Antigravity Desktop and agy CLI on macOS, Windows, and Linux (not a model provider or reverse proxy): drag-sortable groups, PRO/ULTRA/FREE filters, manual official `agy` CLI streaming quota/tier patrol, optional auto-refresh (off by default; `smart` local reset projection + post-switch old-account refresh, or configurable `interval` light polling capped at 2 non-active accounts per tick), atomic keyring switching with backup/rollback and optional Antigravity Desktop launch/restart with validated custom launch args (macOS Keychain, Windows Credential Manager `gemini:antigravity` via stdin, Linux token file fallback), isolated official Google login, universal JSON export, and opt-in read-only local migration. Runs a zero-dependency local service on 127.0.0.1:37429 gated by a per-start token and Host/Origin checks (no CORS headers on `/` or static files); never calls Google APIs directly. Note: managing or switching multiple accounts carries a risk of Google verification, restriction, or ban—use at your own risk; the author bears no liability.",
+      "zh": "非官方工具（支持 macOS、Windows 与 Linux）：面向 Antigravity 桌面端与 `agy` CLI 的本地多账号切号与配额管理页（非模型 Provider、无反代），支持分组拖拽排序、PRO/ULTRA/FREE 筛选、纯官方 `agy` CLI 按需流式体检、默认关闭的可选自动刷新（`smart` 切号后轻刷旧号 + 本地重置归位，或 `interval` 按设定分钟间隔轻刷，每轮除当前号外最多 2 个其他号）、带自动备份与回滚的安全切号及桌面端启动/重启与受控启动参数（macOS 钥匙串、Windows 凭据管理器 `gemini:antigravity`、Linux 回退凭据文件）、官方隔离登录、通用 JSON 导出及勾选式只读迁移。自带零依赖本机服务（默认监听 127.0.0.1:37429），采用每次启动随机口令与 Host/Origin 校验保护（首页 `/` 与静态文件不返回 CORS 头）；不直调 Google 内部接口。风险提示：多账号切换与刷新存在触发验证、受限、掉订阅或封号风险，使用后果自负，与作者无关。"
     },
     "page": {
       "title": "AGY",

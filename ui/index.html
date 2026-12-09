@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="agy-switcher-key" content="__AGY_SWITCHER_TOKEN_PLACEHOLDER__">
   <title>AGY</title>
-  <link rel="stylesheet" href="style.css?v=44">
+  <link rel="stylesheet" href="style.css?v=52">
 </head>
 <body>
   <div class="app-shell">
@@ -99,6 +99,13 @@
                 <path d="M4.5 6h11M8 6V4.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6m-6.5 0 .7 9.5a1.5 1.5 0 0 0 1.5 1.4h4.6a1.5 1.5 0 0 0 1.5-1.4L14.5 6" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
               <span id="recycle-count" class="bin-count" hidden>0</span>
+            </button>
+
+            <button type="button" id="btn-settings" class="ghost-btn" aria-label="设置" title="设置（启动参数与刷新策略）">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="10" cy="10" r="2.5"/>
+                <path d="M8.7 3.3h2.6l.4 1.7a5.3 5.3 0 0 1 1.3.7l1.6-.6 1.3 2.2-1.3 1.1c.1.4.2.9.2 1.6s-.1 1.2-.2 1.6l1.3 1.1-1.3 2.2-1.6-.6a5.3 5.3 0 0 1-1.3.7l-.4 1.7H8.7l-.4-1.7a5.3 5.3 0 0 1-1.3-.7l-1.6.6-1.3-2.2 1.3-1.1a5.4 5.4 0 0 1 0-3.2L4.1 7.3l1.3-2.2 1.6.6a5.3 5.3 0 0 1 1.3-.7l.4-1.7Z" stroke-linejoin="round"/>
+              </svg>
             </button>
 
             <button type="button" id="btn-add" class="add-btn" aria-label="添加或导入账号" title="添加 / 导入账号">
@@ -264,7 +271,7 @@
     </div>
   </dialog>
 
-  <!-- 弹窗 3：编辑账号（备注 / 分组 / 独立代理） -->
+  <!-- 弹窗 3：编辑账号分组 -->
   <dialog id="dialog-edit" tabindex="-1" autofocus closedby="any" aria-labelledby="edit-title">
     <div class="modal-head">
       <h1 id="edit-title">编辑账号</h1>
@@ -272,10 +279,6 @@
     </div>
     <div id="edit-form" class="modal-body">
       <p id="edit-email" class="mono-pill"></p>
-      <div class="field-row">
-        <label for="edit-note">备注</label>
-        <input id="edit-note" type="text" placeholder="输入备注">
-      </div>
       <div class="field-row">
         <label for="edit-group-btn">所属分组</label>
         <div class="cmenu cmenu-field" id="edit-group" data-value="">
@@ -285,10 +288,6 @@
           </button>
           <div class="cmenu-pop cmenu-fixed" role="listbox" aria-label="所属分组" hidden></div>
         </div>
-      </div>
-      <div class="field-row">
-        <label for="edit-proxy">独立代理</label>
-        <input id="edit-proxy" type="text" placeholder="留空跟随系统，填 direct 强制直连">
       </div>
       <div class="modal-actions">
         <button type="button" class="btn secondary" data-close>取消</button>
@@ -429,6 +428,76 @@
     <div id="patrol-report-body" class="modal-body"></div>
   </dialog>
 
-  <script src="app.js?v=44"></script>
+  <!-- 弹窗 11：设置 -->
+  <dialog id="dialog-settings" tabindex="-1" autofocus closedby="any" aria-labelledby="settings-title">
+    <div class="modal-head">
+      <h1 id="settings-title">设置</h1>
+      <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
+    </div>
+    <form id="settings-form" class="modal-body" novalidate>
+      <div class="field-row">
+        <label for="set-launch-args">桌面端启动参数</label>
+        <textarea id="set-launch-args" name="desktopLaunchArgs" rows="2" spellcheck="false" autocorrect="off" autocapitalize="none" placeholder="例如：--remote-debugging-port=0" aria-describedby="set-launch-err"></textarea>
+        <div class="preset-row">
+          <button type="button" id="btn-preset-powertools" class="mini-btn preset-chip" aria-pressed="false">+ agy-powertools (--remote-debugging-port=0)</button>
+          <button type="button" id="btn-clear-launch-args" class="mini-btn">清空</button>
+        </div>
+        <p id="set-launch-err" class="field-err" role="alert" hidden></p>
+      </div>
+
+      <div class="setting-divider" aria-hidden="true"></div>
+
+      <fieldset class="setting-group">
+        <legend class="sr-only">额度自动刷新策略</legend>
+        <label class="setting-toggle" for="set-auto-refresh">
+          <span class="setting-toggle-copy">
+            <strong>额度自动刷新</strong>
+            <small>开启后按所选策略自动更新配额；关闭则仅手动刷新。</small>
+          </span>
+          <input id="set-auto-refresh" name="autoRefreshEnabled" type="checkbox" switch class="setting-switch">
+        </label>
+
+        <div id="set-refresh-strategy-panel" class="setting-subpanel" hidden>
+          <div id="set-strategy-cards" class="mode-cards" role="radiogroup" aria-label="额度刷新策略">
+            <button type="button" class="mode-card" role="radio" data-refresh-strategy="smart" aria-checked="true">
+              <div class="mode-card-head">
+                <strong>低风控智能刷新（1 + 2）</strong>
+                <span class="tier-tag pro">推荐</span>
+              </div>
+              <p>已过恢复时间的闲置号零请求自动归位，切号后后台轻刷刚切走的旧号，平时零请求。</p>
+            </button>
+            <button type="button" class="mode-card" role="radio" data-refresh-strategy="interval" aria-checked="false">
+              <div class="mode-card-head">
+                <strong>定时刷新</strong>
+              </div>
+              <p>按设定的分钟间隔后台轻刷配额，支持为当前使用账号单独设置刷新频率。</p>
+            </button>
+          </div>
+
+          <div id="set-interval-fields" class="interval-box" hidden>
+            <div class="interval-grid">
+              <div class="field-row">
+                <label for="set-active-interval">当前账号间隔（分钟）</label>
+                <input id="set-active-interval" name="autoRefreshActiveIntervalMin" type="text" inputmode="numeric" autocomplete="off" placeholder="例如：10" aria-describedby="set-interval-hint set-refresh-err">
+              </div>
+              <div class="field-row">
+                <label for="set-other-interval">其他账号间隔（分钟）</label>
+                <input id="set-other-interval" name="autoRefreshIntervalMin" type="text" inputmode="numeric" autocomplete="off" placeholder="0 = 仅刷当前号" aria-describedby="set-interval-hint set-refresh-err">
+              </div>
+            </div>
+            <p id="set-interval-hint" class="field-help">填 <code>0</code> 表示不定时刷新该类账号（仅查配额、跳过异常号）。</p>
+            <p id="set-refresh-err" class="field-err" role="alert" hidden></p>
+          </div>
+        </div>
+      </fieldset>
+
+      <div class="modal-actions">
+        <button type="button" class="btn secondary" data-close>取消</button>
+        <button type="submit" id="btn-save-settings" class="btn primary">保存设置</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js?v=52"></script>
 </body>
 </html>

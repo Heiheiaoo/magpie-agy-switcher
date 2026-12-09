@@ -45,6 +45,10 @@
     } catch {}
   }
 
+  if (!("switch" in HTMLInputElement.prototype)) {
+    document.documentElement.classList.add("no-native-switch");
+  }
+
   const savedView = prefStore.get("agysw.view");
   const rawPageSize = prefStore.get("agysw.pageSize");
   const savedPageSize = rawPageSize === null ? NaN : Number(rawPageSize);
@@ -68,6 +72,8 @@
     exportFromRecycleBin: false,
     editingId: "",
     loginSession: null,
+    settingsStrategyDraft: "smart",
+    stateVersion: 0,
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -104,22 +110,37 @@
     return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
-  function fmtCountdown(iso) {
-    if (!iso) return "已重置";
-    const ms = Date.parse(iso) - Date.now();
-    if (!Number.isFinite(ms) || ms <= 60_000) return "已重置";
-    const mins = Math.floor(ms / 60_000);
-    const days = Math.floor(mins / 1440);
-    const hours = Math.floor((mins % 1440) / 60);
-    const remMins = mins % 60;
-    if (days > 0) return `${days}d${hours}h`;
-    if (hours > 0) return `${hours}h${remMins}m`;
-    return `${remMins}m`;
+  function isLocalResetProjectionEnabled() {
+    return Boolean(ui.state?.settings?.autoRefreshEnabled);
   }
 
-  function bucketRemaining(q, key) {
-    const b = q?.[key];
-    return b && typeof b.remaining === "number" ? b.remaining : null;
+  function resolveBucketState(acc, bucket) {
+    const rawPct = bucket && typeof bucket.remaining === "number" ? bucket.remaining : null;
+    if (rawPct === null) return { pct: null, rawPct: null, estimated: false, resetTime: null };
+    const resetTime = bucket?.resetTime || null;
+    if (
+      isLocalResetProjectionEnabled() &&
+      !acc?.active &&
+      !isAbnormal(acc) &&
+      rawPct < 100 &&
+      resetTime
+    ) {
+      const resetMs = Date.parse(resetTime);
+      const switchedMs = acc?.lastSwitchedAt ? Date.parse(acc.lastSwitchedAt) : 0;
+      if (
+        Number.isFinite(resetMs) &&
+        resetMs > 86400_000 &&
+        Date.now() >= resetMs &&
+        (!Number.isFinite(switchedMs) || switchedMs <= resetMs)
+      ) {
+        return { pct: 100, rawPct, estimated: true, resetTime };
+      }
+    }
+    return { pct: rawPct, rawPct, estimated: false, resetTime };
+  }
+
+  function bucketRemaining(acc, key) {
+    return resolveBucketState(acc, acc?.quota?.[key]).pct;
   }
 
   function tierRank(tier) {
@@ -136,7 +157,7 @@
     let total = 0;
     let count = 0;
     for (const k of keys) {
-      const v = bucketRemaining(q, k);
+      const v = bucketRemaining(acc, k);
       if (v !== null) {
         total += v;
         count++;
@@ -149,7 +170,7 @@
 
   function bucketSortScore(acc, key) {
     if (isAbnormal(acc)) return -2;
-    const v = bucketRemaining(acc.quota, key);
+    const v = bucketRemaining(acc, key);
     return v === null ? -1 : v;
   }
 
@@ -262,7 +283,7 @@
     if (!("focusGroup" in HTMLElement.prototype)) {
       const bar = $('[role="toolbar"]');
       if (bar) {
-        const getItems = () => $$("button, select", bar).filter((el) => !el.hidden);
+        const getItems = () => $$("button", bar).filter((el) => !el.hidden);
         getItems().forEach((el, i) => { el.tabIndex = i === 0 ? 0 : -1; });
         bar.addEventListener("focusin", ({ target }) => {
           const items = getItems();
@@ -270,7 +291,6 @@
         });
         bar.addEventListener("keydown", (ev) => {
           if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight" && ev.key !== "Home" && ev.key !== "End") return;
-          if (ev.target.tagName === "SELECT") return;
           const items = getItems();
           const idx = items.indexOf(ev.target);
           if (idx < 0) return;
@@ -333,7 +353,7 @@
         return false;
       }
       if (q) {
-        const hay = `${acc.email} ${acc.name} ${acc.note} ${acc.tier}`.toLowerCase();
+        const hay = `${acc.email} ${acc.name} ${acc.tier}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -496,18 +516,20 @@
     return `${remMins}m`;
   }
 
-  function renderQuotaRow(family, winLabel, bucket, hasRefreshed) {
-    const pct = bucket && typeof bucket.remaining === "number" ? bucket.remaining : null;
+  function renderQuotaRow(acc, family, winLabel, bucket, hasRefreshed) {
+    const { pct, rawPct, estimated, resetTime } = resolveBucketState(acc, bucket);
     const fillCls = pct === null ? "empty" : pct < 20 ? "low" : pct < 60 ? "mid" : "";
     const width = pct === null ? 0 : pct;
     const pctStr = pct === null ? "—" : `${pct}%`;
-    const futureRst = pct === null ? "" : fmtFutureCountdown(bucket?.resetTime);
-    const rstStr = pct === null ? "—" : (futureRst || (bucket?.resetTime ? "已重置" : "—"));
+    const futureRst = pct === null || estimated ? "" : fmtFutureCountdown(resetTime);
+    const rstStr = pct === null ? "—" : (futureRst || (resetTime ? "已重置" : "—"));
     const tip = pct === null
       ? `${family} ${winLabel}：${hasRefreshed ? "此账号无该配额窗口" : "尚未刷新"}`
-      : futureRst
-        ? `${family} ${winLabel}：剩余 ${pct}% · ${fmtShortTime(bucket.resetTime)} 恢复（${futureRst} 后）`
-        : `${family} ${winLabel}：剩余 ${pct}%（${bucket?.resetTime ? "已重置" : "满额未使用"}）`;
+      : estimated
+        ? `${family} ${winLabel}：已过恢复时间 ${fmtShortTime(resetTime)}，本地按 100% 已重置显示（上次实测 ${rawPct}%，点击刷新可核对）`
+        : futureRst
+          ? `${family} ${winLabel}：剩余 ${pct}% · ${fmtShortTime(resetTime)} 恢复（${futureRst} 后）`
+          : `${family} ${winLabel}：剩余 ${pct}%（${resetTime ? "已重置" : "满额未使用"}）`;
     return `
       <div class="q-row ${pct === null ? "is-na" : ""}" title="${esc(tip)}">
         <span class="q-label"><b>${family}</b><span>${winLabel}</span></span>
@@ -518,12 +540,14 @@
     `;
   }
 
-  function renderListQuota(bucket, hasRefreshed) {
-    const pct = bucket && typeof bucket.remaining === "number" ? bucket.remaining : null;
+  function renderListQuota(acc, bucket, hasRefreshed) {
+    const { pct, estimated, resetTime } = resolveBucketState(acc, bucket);
     const fillCls = pct === null ? "empty" : pct < 20 ? "low" : pct < 60 ? "mid" : "";
     const width = pct === null ? 0 : pct;
     const pctStr = pct === null ? "—" : `${pct}%`;
-    const rstStr = pct === null ? (hasRefreshed ? "—" : "未刷") : fmtFutureCountdown(bucket?.resetTime) || "已重置";
+    const rstStr = pct === null
+      ? (hasRefreshed ? "—" : "未刷")
+      : (estimated ? "已重置" : (fmtFutureCountdown(resetTime) || "已重置"));
     return `
       <div class="list-q">
         <span class="pct ${pct === null ? "muted" : ""}">${pctStr}</span>
@@ -542,7 +566,7 @@
       <button type="button" class="tool-btn" data-act="share" data-id="${esc(acc.id)}" aria-label="单号分享导出" title="单账号分享 / 导出">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 13V4m0 0-3 3m3-3 3 3M4 13.5v1.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
-      <button type="button" class="tool-btn" data-act="edit" data-id="${esc(acc.id)}" aria-label="编辑备注、分组与代理" title="编辑备注 / 分组 / 独立代理">
+      <button type="button" class="tool-btn" data-act="edit" data-id="${esc(acc.id)}" aria-label="编辑所属分组" title="编辑所属分组">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M13.8 3.8a1.7 1.7 0 0 1 2.4 2.4L7.4 15l-3.4.9.9-3.4 8.9-8.7Z" stroke-linejoin="round"/></svg>
       </button>
       ${compact ? "" : `
@@ -557,17 +581,15 @@
   }
 
   function renderSwitchControl(acc, isSw) {
-    if (acc.active) {
-      return `
-        <span class="active-badge" title="当前生效账号" aria-label="当前生效账号">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M3.5 8.5 6.6 11.5 12.8 4.8" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </span>
-      `;
-    }
+    const busy = Boolean(ui.switchingId);
+    const label = acc.active
+      ? `重新启动当前账号 ${acc.email}`
+      : `切换并启动 ${acc.email}`;
+    const tip = acc.active
+      ? "当前生效账号 · 点击启动 / 重启 Antigravity 桌面端"
+      : "切换并启动 Antigravity 桌面端 / agy";
     return `
-      <button type="button" class="btn-switch ${isSw ? "spinning" : ""}" data-act="switch" data-id="${esc(acc.id)}" aria-label="切换到 ${esc(acc.email)}" title="切换到 Antigravity 桌面端 / agy">
+      <button type="button" class="btn-switch ${acc.active ? "is-active" : ""} ${isSw ? "spinning" : ""}" data-act="switch" data-id="${esc(acc.id)}" aria-label="${esc(label)}" title="${esc(tip)}" ${isSw ? 'aria-busy="true"' : ""} ${busy ? "disabled" : ""}>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
           <path d="M3 5.5h9.5m0 0L9.8 3m2.7 2.5L9.8 8M13 10.5H3.5m0 0L6.2 8m-2.7 2.5 2.7 2.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
@@ -714,7 +736,7 @@
       const header = `
         <div class="list-header">
           <input type="checkbox" id="list-check-all" class="card-check" aria-label="全选当前页" title="全选当前页">
-          <span>账号 / 分组与备注</span>
+          <span>账号 / 分组</span>
           <span>权益</span>
           <span>Gemini 5h</span>
           <span>Gemini 周</span>
@@ -730,7 +752,7 @@
         const isSel = ui.selected.has(acc.id);
         const checked = isSel ? "checked" : "";
         const groupName = acc.groupId ? groupMap.get(acc.groupId) : "";
-        const subParts = [groupName, acc.note, acc.proxy ? `代理:${acc.proxy}` : ""].filter(Boolean);
+        const subText = groupName || `刷新 ${fmtShortTime(q.refreshedAt)}`;
         const isSw = ui.switchingId === acc.id;
         return `
           <div class="list-row ${acc.active ? "is-active" : ""} ${isSel ? "is-selected" : ""} ${errStatus ? "is-error" : ""}">
@@ -740,13 +762,13 @@
                 ${acc.active ? `<span class="active-dot" aria-hidden="true"></span>` : ""}
                 <div class="card-email" title="${esc(acc.email)}">${esc(maskEmail(acc.email))}</div>
               </div>
-              <div class="list-sub">${esc(subParts.join(" · ") || `刷新 ${fmtShortTime(q.refreshedAt)}`)}</div>
+              <div class="list-sub">${esc(subText)}</div>
             </div>
             <div><span class="tier-tag ${tierCls(acc.tier)}">${tierLabel(acc.tier)}</span></div>
-            ${renderListQuota(q.gemini5h, hasRef)}
-            ${renderListQuota(q.geminiWeekly, hasRef)}
-            ${renderListQuota(q.claude5h, hasRef)}
-            ${renderListQuota(q.claudeWeekly, hasRef)}
+            ${renderListQuota(acc, q.gemini5h, hasRef)}
+            ${renderListQuota(acc, q.geminiWeekly, hasRef)}
+            ${renderListQuota(acc, q.claude5h, hasRef)}
+            ${renderListQuota(acc, q.claudeWeekly, hasRef)}
             <div class="list-ops">
               ${renderSwitchControl(acc, isSw)}
               ${renderToolIcons(acc, { compact: true })}
@@ -775,12 +797,11 @@
       const checked = isSel ? "checked" : "";
       const groupName = acc.groupId ? groupMap.get(acc.groupId) : "";
       const showGroup = ui.groupId === "ALL" && Boolean(groupName);
-      const proxyLabel = acc.proxy === "direct" ? "直连" : acc.proxy ? acc.proxy.replace(/^https?:\/\//, "") : "";
       const creditsVal = typeof q.credits === "number" ? q.credits : 0;
       const metaTime = fmtShortTime(q.refreshedAt);
       const isSw = ui.switchingId === acc.id;
 
-      const hasExtraMeta = Boolean(acc.note || proxyLabel || creditsVal > 0);
+      const hasExtraMeta = creditsVal > 0;
 
       return `
         <article class="card ${acc.active ? "is-active" : ""} ${isSel ? "is-selected" : ""} ${errStatus ? "is-error" : ""}">
@@ -795,18 +816,16 @@
 
           ${hasExtraMeta ? `
             <div class="card-meta">
-              ${acc.note ? `<button type="button" class="meta-note" data-act="note" data-id="${esc(acc.id)}" title="点击编辑备注">${esc(acc.note)}</button>` : ""}
-              ${proxyLabel ? `<button type="button" class="meta-extra" data-act="edit" data-id="${esc(acc.id)}" title="单账号代理">代理 ${esc(proxyLabel)}</button>` : ""}
-              ${!proxyLabel && creditsVal > 0 ? `<span class="meta-extra">积分 ${creditsVal}</span>` : ""}
+              <span class="meta-extra">积分 ${creditsVal}</span>
             </div>
           ` : ""}
 
           <div class="quota-list">
-            ${renderQuotaRow("Gemini", "5h", q.gemini5h, hasRef)}
-            ${renderQuotaRow("Gemini", "周", q.geminiWeekly, hasRef)}
+            ${renderQuotaRow(acc, "Gemini", "5h", q.gemini5h, hasRef)}
+            ${renderQuotaRow(acc, "Gemini", "周", q.geminiWeekly, hasRef)}
             <div class="q-div" aria-hidden="true"></div>
-            ${renderQuotaRow("Claude", "5h", q.claude5h, hasRef)}
-            ${renderQuotaRow("Claude", "周", q.claudeWeekly, hasRef)}
+            ${renderQuotaRow(acc, "Claude", "5h", q.claude5h, hasRef)}
+            ${renderQuotaRow(acc, "Claude", "周", q.claudeWeekly, hasRef)}
           </div>
 
           ${errStatus && q.error ? `
@@ -842,13 +861,46 @@
     renderAccounts();
   }
 
+  let snapshotSyncTimer = null;
+
+  async function syncSnapshotFromServer() {
+    if (!ui.state?.settings?.autoRefreshEnabled) return;
+    if (document.visibilityState !== "visible") return;
+    if (ui.patrol || ui.switchingId || document.body.classList.contains("is-reordering")) return;
+    try {
+      const qs = ui.stateVersion > 0 ? `?since=${encodeURIComponent(ui.stateVersion)}` : "";
+      const snap = await api(`api/accounts/snapshot${qs}`);
+      if (snap?.version) ui.stateVersion = snap.version;
+      if (snap?.changed && Array.isArray(snap.accounts) && ui.state) {
+        ui.state.accounts = snap.accounts;
+        if (typeof snap.activeEmail === "string") ui.state.activeEmail = snap.activeEmail;
+        renderAll();
+      } else if (ui.state?.settings?.autoRefreshEnabled) {
+        renderAccounts();
+      }
+    } catch {}
+  }
+
+  function syncSnapshotLoop() {
+    if (snapshotSyncTimer) {
+      clearInterval(snapshotSyncTimer);
+      snapshotSyncTimer = null;
+    }
+    if (!ui.state?.settings?.autoRefreshEnabled) return;
+    snapshotSyncTimer = setInterval(() => {
+      syncSnapshotFromServer();
+    }, 20_000);
+  }
+
   async function loadState() {
     const data = await api("api/state");
     ui.state = data;
+    if (typeof data.stateVersion === "number") ui.stateVersion = data.stateVersion;
     if (typeof data.settings?.privacyMask === "boolean" && prefStore.get("agysw.maskInit") === null) {
       ui.privacyMask = data.settings.privacyMask;
     }
     renderAll();
+    syncSnapshotLoop();
   }
 
   function isStaleAccount(acc, hours) {
@@ -1268,33 +1320,62 @@
     }
   }
 
+  async function trackBackgroundAccountRefresh(id) {
+    if (!id) return;
+    ui.refreshingIds.add(id);
+    renderAccounts();
+    try {
+      const res = await api("api/accounts/refresh", {
+        method: "POST",
+        body: { ids: [id], tierMode: "never", checkCredits: false, light: true, ifStaleMs: 30_000 },
+      });
+      const item = res.results?.[0];
+      if (item?.account) applyPatchedAccount(item.account);
+    } catch {
+      // 切离旧号的后台静默刷新失败时不打扰用户
+    } finally {
+      ui.refreshingIds.delete(id);
+      renderAll();
+    }
+  }
+
   async function doSwitchAccount(id, opts = {}) {
     const acc = (ui.state?.accounts || []).find((a) => a.id === id);
     if (!acc) return;
+    const isCurrent = Boolean(acc.active);
+    let bgOldAccountId = "";
     ui.switchingId = id;
     renderAccounts();
-    toast(`正在切换到 ${acc.email}…`);
+    toast(isCurrent ? `正在启动 ${acc.email}…` : `正在切换到 ${acc.email}…`);
     try {
       const res = await api("api/accounts/switch", { method: "POST", body: { id, ...opts } });
-      if (res.state) ui.state = res.state;
+      if (res.state) {
+        ui.state = res.state;
+        if (typeof res.state.stateVersion === "number") ui.stateVersion = res.state.stateVersion;
+      }
       if (res.ok) {
-        toast(res.message || `已切换到 ${acc.email}`, "ok");
+        bgOldAccountId = res.previousAccountRefreshId || "";
+        toast(res.message || (isCurrent ? `已启动 ${acc.email}` : `已切换到 ${acc.email}`), "ok");
       } else if (res.blocked === "app_running") {
         const choice = await askConfirm(
           "Antigravity 桌面端正在运行",
           res.message,
-          { okText: "自动重启 Antigravity 并切号", extraText: "仅写入钥匙串（稍后手动重启）" }
+          {
+            okText: isCurrent ? "自动重启 Antigravity" : "自动重启 Antigravity 并切号",
+            extraText: "仅写入钥匙串（稍后手动重启）",
+          }
         );
-        if (choice === "ok") return doSwitchAccount(id, { restartDesktop: true });
-        if (choice === "extra") return doSwitchAccount(id, { forceWriteOnly: true });
+        if (choice === "ok") return await doSwitchAccount(id, { restartDesktop: true });
+        if (choice === "extra") return await doSwitchAccount(id, { forceWriteOnly: true });
       } else {
-        toast(res.message || "切换被阻止", "warn");
+        toast(res.message || (isCurrent ? "启动被阻止" : "切换被阻止"), "warn");
       }
     } catch (err) {
-      toast(`切号失败: ${err.message}`, "err");
+      toast(`${isCurrent ? "启动失败" : "切号失败"}: ${err.message}`, "err");
     } finally {
       ui.switchingId = "";
       renderAll();
+      if (bgOldAccountId) trackBackgroundAccountRefresh(bgOldAccountId);
     }
   }
 
@@ -1476,8 +1557,8 @@
     box.innerHTML = items.join("");
     syncLocalImportButton();
 
-    populateGroupSelect($("#login-group"), ui.groupId !== "ALL" && ui.groupId !== "UNGROUPED" ? ui.groupId : "");
-    populateGroupSelect($("#import-group"), ui.groupId !== "ALL" && ui.groupId !== "UNGROUPED" ? ui.groupId : "");
+    populateGroupSelect($("#login-group"), ui.groupId !== "ALL" ? ui.groupId : "");
+    populateGroupSelect($("#import-group"), ui.groupId !== "ALL" ? ui.groupId : "");
     $("#import-text").value = "";
     $("#login-code").value = "";
     setAddTab(tab);
@@ -1509,16 +1590,13 @@
     await updateExportPreview();
   }
 
-  function openEditDialog(id, focusField = "edit-note") {
+  function openEditDialog(id) {
     const acc = (ui.state?.accounts || []).find((a) => a.id === id);
     if (!acc) return;
     ui.editingId = id;
     $("#edit-email").textContent = acc.email;
-    $("#edit-note").value = acc.note || "";
     populateGroupSelect($("#edit-group"), acc.groupId || "");
-    $("#edit-proxy").value = acc.proxy || "";
     openModal($("#dialog-edit"));
-    if (focusField === "edit-note") setTimeout(() => $("#edit-note")?.focus(), 30);
   }
 
   function openDetailDialog(id) {
@@ -1527,10 +1605,12 @@
     const q = acc.quota || {};
     const groupName = (ui.state?.groups || []).find((g) => g.id === acc.groupId)?.name || "未分组";
     const fmtBucketDetail = (b) => {
-      if (!b || typeof b.remaining !== "number") return "无此窗口";
-      const cd = fmtFutureCountdown(b.resetTime);
-      if (cd) return `${b.remaining}%（${fmtDateTime(b.resetTime)} 恢复，约 ${cd} 后）`;
-      return `${b.remaining}%（${b.resetTime ? "已重置" : "满额未使用"}）`;
+      const { pct, rawPct, estimated, resetTime } = resolveBucketState(acc, b);
+      if (pct === null) return "无此窗口";
+      if (estimated) return `100%（已过恢复时间 ${fmtDateTime(resetTime)}，本地按已重置显示；上次实测 ${rawPct}%）`;
+      const cd = fmtFutureCountdown(resetTime);
+      if (cd) return `${pct}%（${fmtDateTime(resetTime)} 恢复，约 ${cd} 后）`;
+      return `${pct}%（${resetTime ? "已重置" : "满额未使用"}）`;
     };
     $("#detail-body").innerHTML = `
       <dl class="detail-kv">
@@ -1542,8 +1622,6 @@
         <dt>Claude 5h</dt><dd>${esc(fmtBucketDetail(q.claude5h))}</dd>
         <dt>Claude 周</dt><dd>${esc(fmtBucketDetail(q.claudeWeekly))}</dd>
         <dt>所属分组</dt><dd>${esc(groupName)}</dd>
-        <dt>备注</dt><dd>${esc(acc.note || "无")}</dd>
-        <dt>独立代理</dt><dd>${esc(acc.proxy || "跟随系统")}</dd>
         <dt>Refresh Token</dt><dd>${acc.hasRefreshToken ? "已保存" : "缺失"}</dd>
         <dt>Project ID</dt><dd>${esc(acc.projectId || "未记录")}</dd>
         <dt>上次刷新</dt><dd>${fmtDateTime(q.refreshedAt)}</dd>
@@ -1649,6 +1727,280 @@
   function openRecycleDialog() {
     renderRecycleModal();
     openModal($("#dialog-recycle"));
+  }
+
+  const POWERTOOLS_DEBUG_FLAG = "--remote-debugging-port=0";
+  const HAS_DEBUG_PORT_RE = /(?:^|\s)--remote-debugging-port(?:=\S+|\s+\d+|\b)/;
+  const BLOCKED_LAUNCH_FLAGS = new Set([
+    "--gpu-launcher",
+    "--renderer-cmd-prefix",
+    "--utility-cmd-prefix",
+    "--ppapi-plugin-launcher",
+    "--browser-subprocess-path",
+    "--eval",
+    "-e",
+    "--print",
+    "-p",
+    "--require",
+    "-r",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "--inspect",
+    "--inspect-brk",
+    "--inspect-wait",
+    "--inspect-port",
+    "--inspect-publish-uid",
+  ]);
+
+  function parseLaunchArgsClient(raw) {
+    const text = String(raw ?? "").trim();
+    if (!text) return [];
+    if (text.length > 2048) throw new Error("启动参数过长（最多 2048 字符）");
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
+      throw new Error("启动参数不能包含控制字符");
+    }
+    const tokens = [];
+    let cur = "";
+    let quote = "";
+    let inToken = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === "\\" && quote === '"' && i + 1 < text.length) {
+          const next = text[i + 1];
+          if (next === '"' || next === "\\" || next === "$" || next === "`") {
+            cur += next;
+            i++;
+            continue;
+          }
+        }
+        if (ch === quote) quote = "";
+        else cur += ch;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        inToken = true;
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        if (inToken) {
+          if (cur) tokens.push(cur);
+          cur = "";
+          inToken = false;
+        }
+        continue;
+      }
+      if (ch === "\\" && i + 1 < text.length && !/[\r\n]/.test(text[i + 1])) {
+        cur += text[++i];
+        inToken = true;
+        continue;
+      }
+      cur += ch;
+      inToken = true;
+    }
+    if (quote) throw new Error("启动参数引号未闭合，请检查引号配对");
+    if (inToken && cur) tokens.push(cur);
+    if (tokens[0] === "--args") tokens.shift();
+    if (tokens.length > 32) throw new Error("启动参数数量过多（最多 32 项）");
+    for (const tok of tokens) {
+      const flag = tok.split("=", 1)[0].toLowerCase();
+      if (BLOCKED_LAUNCH_FLAGS.has(flag)) {
+        throw new Error(`出于安全原因，禁止使用启动参数 ${flag}`);
+      }
+    }
+    return tokens;
+  }
+
+  function syncSettingsLaunchArgs({ showError = false } = {}) {
+    const ta = $("#set-launch-args");
+    const errEl = $("#set-launch-err");
+    const presetBtn = $("#btn-preset-powertools");
+    const raw = ta.value;
+    const hasDebug = HAS_DEBUG_PORT_RE.test(raw);
+    presetBtn.classList.toggle("is-on", hasDebug);
+    presetBtn.setAttribute("aria-pressed", String(hasDebug));
+    presetBtn.textContent = hasDebug
+      ? `✓ 已含 agy-powertools (${POWERTOOLS_DEBUG_FLAG})`
+      : `+ agy-powertools (${POWERTOOLS_DEBUG_FLAG})`;
+
+    try {
+      parseLaunchArgsClient(raw);
+      ta.removeAttribute("aria-invalid");
+      errEl.hidden = true;
+      errEl.textContent = "";
+      return true;
+    } catch (err) {
+      if (showError) {
+        ta.setAttribute("aria-invalid", "true");
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }
+      return false;
+    }
+  }
+
+  function togglePowertoolsDebugArg() {
+    const ta = $("#set-launch-args");
+    const raw = ta.value;
+    if (/(?:^|\s)--remote-debugging-port=0(?=\s|$)/.test(raw)) {
+      ta.value = raw
+        .replace(/(?:^|\s+)--remote-debugging-port=0(?=\s|$)/g, " ")
+        .replace(/[ \t]{2,}/g, " ")
+        .trim();
+    } else if (HAS_DEBUG_PORT_RE.test(raw)) {
+      toast("已包含自定义 --remote-debugging-port 参数，如需替换请手动修改");
+    } else {
+      const trimmed = raw.trim();
+      ta.value = trimmed ? `${trimmed} ${POWERTOOLS_DEBUG_FLAG}` : POWERTOOLS_DEBUG_FLAG;
+    }
+    syncSettingsLaunchArgs({ showError: true });
+    ta.focus();
+  }
+
+  function parseIntervalInput(raw, label) {
+    const s = String(raw ?? "").trim();
+    if (!/^\d+$/.test(s)) throw new Error(`${label}需为 0–1440 的整数（分钟）`);
+    const n = Number(s);
+    if (!Number.isInteger(n) || n < 0 || n > 1440) {
+      throw new Error(`${label}需为 0–1440 的整数（分钟）`);
+    }
+    return n;
+  }
+
+  function syncSettingsRefreshStrategy({ showError = false } = {}) {
+    const enabled = $("#set-auto-refresh").checked;
+    const strategy = ui.settingsStrategyDraft === "interval" ? "interval" : "smart";
+    $("#set-refresh-strategy-panel").hidden = !enabled;
+    for (const card of $$("[data-refresh-strategy]", $("#set-strategy-cards"))) {
+      card.setAttribute("aria-checked", String(card.dataset.refreshStrategy === strategy));
+    }
+    const isInterval = enabled && strategy === "interval";
+    $("#set-interval-fields").hidden = !isInterval;
+
+    const activeInp = $("#set-active-interval");
+    const otherInp = $("#set-other-interval");
+    const errEl = $("#set-refresh-err");
+    activeInp.removeAttribute("aria-invalid");
+    otherInp.removeAttribute("aria-invalid");
+    errEl.hidden = true;
+    errEl.textContent = "";
+
+    if (!isInterval) return { ok: true };
+
+    let activeMin;
+    let otherMin;
+    try {
+      activeMin = parseIntervalInput(activeInp.value, "当前账号间隔");
+    } catch (err) {
+      if (showError) {
+        activeInp.setAttribute("aria-invalid", "true");
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }
+      return { ok: false, focusEl: activeInp };
+    }
+    try {
+      otherMin = parseIntervalInput(otherInp.value, "其他账号间隔");
+    } catch (err) {
+      if (showError) {
+        otherInp.setAttribute("aria-invalid", "true");
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }
+      return { ok: false, focusEl: otherInp };
+    }
+    if (activeMin === 0 && otherMin === 0) {
+      if (showError) {
+        activeInp.setAttribute("aria-invalid", "true");
+        otherInp.setAttribute("aria-invalid", "true");
+        errEl.textContent = "当前账号与其他账号间隔不能同时为 0，如需停用请关闭总开关";
+        errEl.hidden = false;
+      }
+      return { ok: false, focusEl: activeInp };
+    }
+    return { ok: true, activeMin, otherMin };
+  }
+
+  function openSettingsDialog() {
+    const s = ui.state?.settings || {};
+    $("#set-launch-args").value = s.desktopLaunchArgs || "";
+    $("#set-launch-args").removeAttribute("aria-invalid");
+    $("#set-auto-refresh").checked = Boolean(s.autoRefreshEnabled);
+    ui.settingsStrategyDraft = s.autoRefreshStrategy === "interval" ? "interval" : "smart";
+    $("#set-active-interval").value = String(
+      Number.isInteger(s.autoRefreshActiveIntervalMin) ? s.autoRefreshActiveIntervalMin : 10
+    );
+    $("#set-other-interval").value = String(
+      Number.isInteger(s.autoRefreshIntervalMin) ? s.autoRefreshIntervalMin : 60
+    );
+    syncSettingsLaunchArgs();
+    syncSettingsRefreshStrategy();
+    openModal($("#dialog-settings"));
+  }
+
+  async function submitSettingsForm(ev) {
+    ev.preventDefault();
+    if (!syncSettingsLaunchArgs({ showError: true })) {
+      $("#set-launch-args").focus();
+      return;
+    }
+    const refreshCheck = syncSettingsRefreshStrategy({ showError: true });
+    if (!refreshCheck.ok) {
+      refreshCheck.focusEl?.focus();
+      return;
+    }
+    const enabled = $("#set-auto-refresh").checked;
+    const strategy = ui.settingsStrategyDraft === "interval" ? "interval" : "smart";
+    const body = {
+      desktopLaunchArgs: $("#set-launch-args").value.trim(),
+      autoRefreshEnabled: enabled,
+      autoRefreshStrategy: strategy,
+    };
+    if (enabled && strategy === "interval") {
+      body.autoRefreshActiveIntervalMin = refreshCheck.activeMin;
+      body.autoRefreshIntervalMin = refreshCheck.otherMin;
+    } else {
+      const aRaw = $("#set-active-interval").value.trim();
+      const oRaw = $("#set-other-interval").value.trim();
+      if (/^\d+$/.test(aRaw)) {
+        const a = Number(aRaw);
+        if (a >= 0 && a <= 1440) body.autoRefreshActiveIntervalMin = a;
+      }
+      if (/^\d+$/.test(oRaw)) {
+        const o = Number(oRaw);
+        if (o >= 0 && o <= 1440) body.autoRefreshIntervalMin = o;
+      }
+    }
+    const saveBtn = $("#btn-save-settings");
+    saveBtn.disabled = true;
+    try {
+      const res = await api("api/settings", { method: "PATCH", body });
+      ui.state = res.state;
+      if (typeof res.state?.stateVersion === "number") ui.stateVersion = res.state.stateVersion;
+      $("#dialog-settings").close();
+      renderAll();
+      syncSnapshotLoop();
+      toast("设置已保存", "ok");
+    } catch (err) {
+      const msg = err?.message || "保存设置失败";
+      toast(msg, "err");
+      if (/间隔|策略/.test(msg)) {
+        const errEl = $("#set-refresh-err");
+        errEl.textContent = msg;
+        errEl.hidden = false;
+        $("#set-active-interval").focus();
+      } else {
+        const errEl = $("#set-launch-err");
+        errEl.textContent = msg;
+        errEl.hidden = false;
+        $("#set-launch-args").setAttribute("aria-invalid", "true");
+        $("#set-launch-args").focus();
+      }
+    } finally {
+      saveBtn.disabled = false;
+    }
   }
 
   function bindEvents() {
@@ -2000,6 +2352,56 @@
     });
     $("#btn-manage-groups").addEventListener("click", openGroupsDialog);
     $("#btn-recycle").addEventListener("click", openRecycleDialog);
+    $("#btn-settings").addEventListener("click", openSettingsDialog);
+
+    $("#settings-form").addEventListener("submit", submitSettingsForm);
+    $("#set-launch-args").addEventListener("input", () => syncSettingsLaunchArgs({ showError: false }));
+    $("#set-launch-args").addEventListener("blur", () => syncSettingsLaunchArgs({ showError: true }));
+    $("#set-launch-args").addEventListener("keydown", (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault();
+        $("#settings-form").requestSubmit();
+      }
+    });
+    $("#btn-preset-powertools").addEventListener("click", togglePowertoolsDebugArg);
+    $("#btn-clear-launch-args").addEventListener("click", () => {
+      $("#set-launch-args").value = "";
+      syncSettingsLaunchArgs();
+      $("#set-launch-args").focus();
+    });
+    $("#set-auto-refresh").addEventListener("change", () => syncSettingsRefreshStrategy());
+    $("#set-strategy-cards").addEventListener("click", (e) => {
+      const card = e.target.closest("[data-refresh-strategy]");
+      if (!card) return;
+      ui.settingsStrategyDraft = card.dataset.refreshStrategy;
+      syncSettingsRefreshStrategy();
+    });
+    $("#set-strategy-cards").addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      const cards = $$("[data-refresh-strategy]", $("#set-strategy-cards"));
+      const idx = cards.indexOf(e.target.closest("[data-refresh-strategy]"));
+      if (idx < 0 || cards.length < 2) return;
+      e.preventDefault();
+      const next = cards[(idx + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + cards.length) % cards.length];
+      ui.settingsStrategyDraft = next.dataset.refreshStrategy;
+      syncSettingsRefreshStrategy();
+      next.focus();
+    });
+    for (const inp of [$("#set-active-interval"), $("#set-other-interval")]) {
+      inp.addEventListener("input", () => syncSettingsRefreshStrategy({ showError: false }));
+      inp.addEventListener("blur", () => syncSettingsRefreshStrategy({ showError: true }));
+      inp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && (ev.isComposing || ev.keyCode === 229)) {
+          ev.preventDefault();
+        }
+      });
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") syncSnapshotFromServer();
+    });
+    window.addEventListener("focus", () => {
+      syncSnapshotFromServer();
+    });
 
     const toggleCurrentPageSelect = (checked) => {
       const visible = getPagedSlice(getFilteredAccounts()).pageItems;
@@ -2023,13 +2425,15 @@
         const openPop = $(".cmenu-pop:not([hidden])");
         if (openPop) {
           e.preventDefault();
+          const trg = $(".cmenu-trigger", openPop.closest(".cmenu"));
           closeAllMenus();
+          trg?.focus();
           return;
         }
       }
       if (document.querySelector("dialog[open]")) return;
       const tag = e.target?.tagName;
-      const editable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
+      const editable = tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "a" && !editable) {
         e.preventDefault();
         const fullList = getFilteredAccounts();
@@ -2041,18 +2445,10 @@
         renderAccounts();
         return;
       }
-      if (e.key === "Escape") {
-        const openPop = $(".cmenu-pop:not([hidden])");
-        if (openPop) {
-          const trg = $(".cmenu-trigger", openPop.closest(".cmenu"));
-          closeAllMenus();
-          trg?.focus();
-          return;
-        }
-        if (ui.selected.size > 0 && !editable) {
-          ui.selected.clear();
-          renderAccounts();
-        }
+      if (e.key === "Escape" && ui.selected.size > 0 && !editable) {
+        ui.selected.clear();
+        renderAccounts();
+        return;
       }
       if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !editable) {
         const openPop = $(".cmenu-pop:not([hidden])");
@@ -2139,11 +2535,13 @@
       const actEl = e.target.closest("[data-act]");
       if (!actEl) return;
       const { act, id } = actEl.dataset;
-      if (act === "switch") await doSwitchAccount(id);
+      if (act === "switch") {
+        if (ui.switchingId) return;
+        await doSwitchAccount(id);
+      }
       else if (act === "refresh") await doRefreshIds([id]);
       else if (act === "detail") openDetailDialog(id);
-      else if (act === "note") openEditDialog(id, "edit-note");
-      else if (act === "edit") openEditDialog(id, "edit-group");
+      else if (act === "edit") openEditDialog(id);
       else if (act === "share") await openExportDialog([id]);
       else if (act === "delete") {
         const acc = (ui.state?.accounts || []).find((a) => a.id === id);
@@ -2274,28 +2672,18 @@
         const res = await api(`api/accounts/${encodeURIComponent(ui.editingId)}`, {
           method: "PATCH",
           body: {
-            note: $("#edit-note").value.trim(),
             groupId: getFieldSelectValue($("#edit-group")),
-            proxy: $("#edit-proxy").value.trim(),
           },
         });
         ui.state = res.state;
         $("#dialog-edit").close();
         renderAll();
-        toast("账号信息已保存", "ok");
+        toast("账号分组已保存", "ok");
       } catch (err) {
         toast(err.message, "err");
       }
     };
     $("#btn-save-edit").addEventListener("click", submitEditAccount);
-    for (const inp of [$("#edit-note"), $("#edit-proxy")]) {
-      inp.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) {
-          ev.preventDefault();
-          submitEditAccount();
-        }
-      });
-    }
 
     const submitCreateGroup = async () => {
       const input = $("#new-group-name");

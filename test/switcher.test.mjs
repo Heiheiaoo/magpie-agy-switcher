@@ -1,17 +1,58 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-import { createStore, normalizeTier } from "../lib/store.mjs";
-import { encodeKeyringValue, decodeKeyringValue, buildAgyStoredJson, parseAgyStoredJson } from "../lib/keyring.mjs";
-import { parseAgyUsageJson, classifyAgyError, shouldProbeTierSmart } from "../lib/agy.mjs";
+import { createStore, normalizeTier, parseDesktopLaunchArgs } from "../lib/store.mjs";
+import {
+  encodeKeyringValue,
+  decodeKeyringValue,
+  buildAgyStoredJson,
+  parseAgyStoredJson,
+  parseWindowsCredReadOutput,
+  fitWindowsCredentialJson,
+} from "../lib/keyring.mjs";
+import {
+  parseAgyUsageJson,
+  classifyAgyError,
+  shouldProbeTierSmart,
+  validateAgyPath,
+  findAgyCandidates,
+} from "../lib/agy.mjs";
 import { parseManualImportInput, buildExportPayload } from "../lib/importer.mjs";
-import { startServer } from "../lib/server.mjs";
+import {
+  switchToAccount,
+  buildDesktopOpenCommand,
+  parseWindowsProcessList,
+  findWindowsDesktopBinary,
+} from "../lib/switcher.mjs";
+import { startServer, buildOpenUrlCommand } from "../lib/server.mjs";
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-sw-test-"));
+}
+
+function rawHttp(port, reqPath, { method = "GET", headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port, path: reqPath, method, headers },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      }
+    );
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 test("normalizeTier maps ULTRA / PRO / FREE / UNKNOWN cleanly", () => {
@@ -133,11 +174,13 @@ test("store CRUD: groups, accounts, recycle bin restore & purge", () => {
       email: "user1@gmail.com",
       tier: "PRO",
       groupId: g.id,
-      note: "主力",
       token: { refresh_token: "1//0abc" },
     });
     assert.equal(store.getAccounts().length, 1);
     assert.equal(account.tier, "PRO");
+    assert.equal("note" in account, false);
+    assert.equal("proxy" in account, false);
+    assert.equal("globalProxy" in store.getSettings(), false);
 
     store.moveToRecycleBin([account.id]);
     assert.equal(store.getAccounts().length, 0);
@@ -152,6 +195,32 @@ test("store CRUD: groups, accounts, recycle bin restore & purge", () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("buildOpenUrlCommand avoids shell invocation on Windows and other platforms", () => {
+  const url = "https://accounts.google.com/signin/continue?sarp=1&whoami";
+  assert.deepEqual(buildOpenUrlCommand(url, "win32"), {
+    cmd: "rundll32",
+    args: ["url.dll,FileProtocolHandler", url],
+  });
+  assert.deepEqual(buildOpenUrlCommand(url, "darwin"), {
+    cmd: "open",
+    args: [url],
+  });
+  assert.deepEqual(buildOpenUrlCommand(url, "linux"), {
+    cmd: "xdg-open",
+    args: [url],
+  });
+});
+
+test("validateAgyPath accepts empty or absolute agy binary paths and rejects arbitrary binaries", () => {
+  assert.equal(validateAgyPath(""), "");
+  assert.equal(validateAgyPath("/usr/local/bin/agy"), "/usr/local/bin/agy");
+  assert.equal(validateAgyPath("C:\\tools\\agy.exe"), "C:\\tools\\agy.exe");
+  assert.throws(() => validateAgyPath("/bin/sh"));
+  assert.throws(() => validateAgyPath("agy"));
+  assert.throws(() => validateAgyPath("/usr/bin/python3"));
+  assert.throws(() => validateAgyPath("/tmp/agy\nwhoami"));
 });
 
 test("HTTP server enforces Host/Key guards and handles full API workflow", async () => {
@@ -184,11 +253,39 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
     const unauth = await fetch(`${base}/api/state`);
     assert.equal(unauth.status, 401);
 
-    // 3. HTML serves injected key in <meta name="agy-switcher-key">
-    const htmlRes = await fetch(`${base}/`);
+    // 3. Document navigation serves HTML with injected key and NO CORS headers
+    const htmlRes = await rawHttp(srv.port, "/", {
+      headers: { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate" },
+    });
     assert.equal(htmlRes.status, 200);
-    const html = await htmlRes.text();
-    assert.ok(html.includes(`<meta name="agy-switcher-key" content="${srv.key}">`));
+    assert.equal(htmlRes.headers["access-control-allow-origin"], undefined);
+    assert.ok(htmlRes.body.includes(`<meta name="agy-switcher-key" content="${srv.key}">`));
+
+    // 3b. Cross-origin / sandboxed Origin: null with NO Sec-Fetch-* (older browser) MUST NOT get key or ACAO
+    const crossHtml = await rawHttp(srv.port, "/", { headers: { Origin: "null" } });
+    assert.equal(crossHtml.status, 403);
+    assert.equal(crossHtml.headers["access-control-allow-origin"], undefined);
+    assert.equal(crossHtml.body.includes(srv.key), false);
+
+    // 3c. Fetch Metadata non-navigation (Sec-Fetch-Dest: empty or Sec-Fetch-Mode: cors) rejected with NO ACAO
+    const fetchDestEmpty = await rawHttp(srv.port, "/", { headers: { "sec-fetch-dest": "empty" } });
+    assert.equal(fetchDestEmpty.status, 403);
+    assert.equal(fetchDestEmpty.headers["access-control-allow-origin"], undefined);
+
+    const crossStatic = await rawHttp(srv.port, "/style.css", { headers: { Origin: "null" } });
+    assert.equal(crossStatic.status, 200);
+    assert.equal(crossStatic.headers["access-control-allow-origin"], undefined);
+
+    const crossOptRoot = await rawHttp(srv.port, "/", { method: "OPTIONS", headers: { Origin: "null" } });
+    assert.equal(crossOptRoot.status, 405);
+    assert.equal(crossOptRoot.headers["access-control-allow-origin"], undefined);
+
+    // 3d. /api/* still allows Origin: null (Magpie sandboxed iframe) ONLY with valid session key
+    const apiCors = await fetch(`${base}/api/state`, {
+      headers: { Origin: "null", "x-agy-switcher-key": srv.key },
+    });
+    assert.equal(apiCors.status, 200);
+    assert.equal(apiCors.headers.get("access-control-allow-origin"), "null");
 
     const headers = { "x-agy-switcher-key": srv.key, "content-type": "application/json" };
 
@@ -225,7 +322,7 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
       { email: "second@gmail.com", refresh_token: "1//0second" },
     ]);
 
-    // 6. switch account via mock keyring
+    // 6. switch account via mock keyring, then re-launch the same active account repeatedly
     const swRes = await fetch(`${base}/api/accounts/switch`, {
       method: "POST",
       headers,
@@ -233,9 +330,21 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
     });
     const swData = await swRes.json();
     assert.equal(swData.ok, true);
+    assert.equal(swData.sameAccount, false);
     assert.equal(swData.state.activeEmail, "second@gmail.com");
     assert.equal(swData.state.accounts[0].active, true);
     assert.equal(swData.state.history.length, 1);
+
+    const reSwRes = await fetch(`${base}/api/accounts/switch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: accId, forceWriteOnly: true }),
+    });
+    const reSwData = await reSwRes.json();
+    assert.equal(reSwData.ok, true);
+    assert.equal(reSwData.sameAccount, true);
+    assert.equal(reSwData.state.activeEmail, "second@gmail.com");
+    assert.equal(reSwData.state.history.length, 2);
 
     // 7. /api/open-url allows Google HTTPS links and blocks arbitrary/non-HTTPS URLs
     const goodOpen = await fetch(`${base}/api/open-url`, {
@@ -293,9 +402,10 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
     });
     assert.equal(emptyImp.status, 400);
 
-    // 10. static path traversal guard and settings whitelist
+    // 10. static path traversal guard, settings whitelist, and agyPath executable validation
     const trav = await fetch(`${base}/../package.json`);
     assert.equal(trav.status, 404);
+    assert.equal(trav.headers.get("access-control-allow-origin"), null);
     const setRes = await fetch(`${base}/api/settings`, {
       method: "PATCH",
       headers,
@@ -305,6 +415,499 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
     assert.equal(setRes.status, 200);
     assert.equal(setData.settings.privacyMask, true);
     assert.equal("unexpectedKey" in setData.settings, false);
+
+    const badAgy = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ agyPath: "/bin/sh" }),
+    });
+    assert.equal(badAgy.status, 400);
+    const missingAgy = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ agyPath: "/nonexistent/path/agy" }),
+    });
+    assert.equal(missingAgy.status, 400);
+
+    const fakeAgy = path.join(dir, "agy");
+    fs.writeFileSync(fakeAgy, "#!/bin/sh\n", { mode: 0o755 });
+    const goodAgy = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ agyPath: fakeAgy }),
+    });
+    assert.equal(goodAgy.status, 200);
+    const clearAgy = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ agyPath: "" }),
+    });
+    assert.equal(clearAgy.status, 200);
+
+    // 11. /api/settings persists desktopLaunchArgs and rejects malformed quotes with 400
+    const goodArgs = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ desktopLaunchArgs: "--remote-debugging-port=0" }),
+    });
+    const goodArgsData = await goodArgs.json();
+    assert.equal(goodArgs.status, 200);
+    assert.equal(goodArgsData.settings.desktopLaunchArgs, "--remote-debugging-port=0");
+    assert.equal(goodArgsData.state.settings.desktopLaunchArgs, "--remote-debugging-port=0");
+
+    const badArgs = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ desktopLaunchArgs: '--proxy-server="unclosed' }),
+    });
+    assert.equal(badArgs.status, 400);
+  } finally {
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("switchToAccount supports launching and repeatedly restarting the already-active account", async () => {
+  const dir = tmpDir();
+  try {
+    const store = createStore(dir);
+    const { account: accA } = store.upsertAccount({
+      email: "active@gmail.com",
+      tier: "PRO",
+      token: { access_token: "ya29.a1", refresh_token: "1//0active", expiry: "2099-01-01T00:00:00Z" },
+    });
+    const { account: accB } = store.upsertAccount({
+      email: "other@gmail.com",
+      tier: "PRO",
+      token: { access_token: "ya29.b1", refresh_token: "1//0other", expiry: "2099-01-01T00:00:00Z" },
+    });
+
+    let keyringValue = buildAgyStoredJson(accA);
+    const keyring = {
+      where: "mock-keychain",
+      async read() { return keyringValue; },
+      async write(v) { keyringValue = v; },
+    };
+
+    let appRunning = false;
+    let agyPids = [];
+    let quitCalls = 0;
+    let openCalls = 0;
+    const hooks = {
+      detectProcesses: async () => ({ appRunning, appPids: appRunning ? [100] : [], agyPids }),
+      quitDesktop: async () => { quitCalls++; appRunning = false; return true; },
+      openDesktop: async () => { openCalls++; appRunning = true; return true; },
+    };
+
+    // 1. Active account + desktop closed -> cold launches desktop
+    const r1 = await switchToAccount({ store, keyring, accountId: accA.id, ...hooks });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.sameAccount, true);
+    assert.equal(r1.restartedApp, false);
+    assert.equal(r1.launchedApp, true);
+    assert.equal(r1.reopened, true);
+    assert.equal(quitCalls, 0);
+    assert.equal(openCalls, 1);
+    assert.equal(appRunning, true);
+
+    // 2. Repeat launch on active account while desktop is running -> graceful quit & reopen
+    const r2 = await switchToAccount({ store, keyring, accountId: accA.id, ...hooks });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.sameAccount, true);
+    assert.equal(r2.restartedApp, true);
+    assert.equal(r2.launchedApp, false);
+    assert.equal(r2.reopened, true);
+    assert.equal(quitCalls, 1);
+    assert.equal(openCalls, 2);
+
+    // 3. Third consecutive launch on active account even with agy CLI running on same refresh_token
+    agyPids = [202];
+    const r3 = await switchToAccount({ store, keyring, accountId: accA.id, ...hooks });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.restartedApp, true);
+    assert.equal(quitCalls, 2);
+    assert.equal(openCalls, 3);
+
+    // 4. Switching to a different account while agy CLI is running is still blocked
+    const rBlocked = await switchToAccount({ store, keyring, accountId: accB.id, ...hooks });
+    assert.equal(rBlocked.ok, false);
+    assert.equal(rBlocked.blocked, "agy_running");
+    agyPids = [];
+
+    // 5. Re-launching active account after updating its refresh_token pushes the NEW token instead of overwriting it with old keychain token
+    store.patchAccount(accA.id, {
+      token: { access_token: "ya29.a2", refresh_token: "1//0active-new", expiry: "2099-02-01T00:00:00Z" },
+    });
+    const r4 = await switchToAccount({ store, keyring, accountId: accA.id, ...hooks });
+    assert.equal(r4.ok, true);
+    assert.equal(parseAgyStoredJson(keyringValue).refreshToken, "1//0active-new");
+    assert.equal(store.findAccount(accA.id).token.refresh_token, "1//0active-new");
+
+    // 6. forceWriteOnly never quits or opens desktop
+    const prevQuit = quitCalls;
+    const prevOpen = openCalls;
+    const r5 = await switchToAccount({ store, keyring, accountId: accA.id, forceWriteOnly: true, ...hooks });
+    assert.equal(r5.ok, true);
+    assert.equal(quitCalls, prevQuit);
+    assert.equal(openCalls, prevOpen);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseDesktopLaunchArgs & buildDesktopOpenCommand handle agy-powertools flags and validation", () => {
+  assert.deepEqual(parseDesktopLaunchArgs(""), []);
+  assert.deepEqual(parseDesktopLaunchArgs("   \n  "), []);
+  assert.deepEqual(parseDesktopLaunchArgs("--remote-debugging-port=0"), ["--remote-debugging-port=0"]);
+  assert.deepEqual(parseDesktopLaunchArgs("--args --remote-debugging-port=0"), ["--remote-debugging-port=0"]);
+  assert.deepEqual(
+    parseDesktopLaunchArgs('--remote-debugging-port=0\n--proxy-bypass-list="<-loopback>;localhost" --user-data-dir=\'/tmp/my dir\''),
+    ["--remote-debugging-port=0", "--proxy-bypass-list=<-loopback>;localhost", "--user-data-dir=/tmp/my dir"]
+  );
+  assert.throws(() => parseDesktopLaunchArgs('--broken="unclosed'), /引号未闭合/);
+  assert.throws(() => parseDesktopLaunchArgs("--bad\x00arg"), /控制字符/);
+  assert.throws(() => parseDesktopLaunchArgs(Array.from({ length: 33 }, (_, i) => `--flag-${i}`).join(" ")), /数量过多/);
+  assert.throws(() => parseDesktopLaunchArgs('--gpu-launcher="sh -c whoami"'), /禁止使用启动参数/);
+  assert.throws(() => parseDesktopLaunchArgs("--renderer-cmd-prefix /bin/sh"), /禁止使用启动参数/);
+  assert.throws(() => parseDesktopLaunchArgs("--browser-subprocess-path=/bin/sh"), /禁止使用启动参数/);
+  assert.throws(() => parseDesktopLaunchArgs("--eval=process.exit()"), /禁止使用启动参数/);
+  assert.throws(() => parseDesktopLaunchArgs("-r /tmp/hook.js"), /禁止使用启动参数/);
+  assert.throws(() => parseDesktopLaunchArgs("--inspect=0.0.0.0:9229"), /禁止使用启动参数/);
+
+  assert.deepEqual(buildDesktopOpenCommand("", "darwin"), { cmd: "open", args: ["-a", "Antigravity"], detached: false });
+  assert.deepEqual(buildDesktopOpenCommand("--remote-debugging-port=0", "darwin"), {
+    cmd: "open",
+    args: ["-a", "Antigravity", "--args", "--remote-debugging-port=0"],
+    detached: false,
+  });
+  assert.equal(buildDesktopOpenCommand("--remote-debugging-port=0", "linux"), null);
+
+  const winExe = "C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe";
+  assert.deepEqual(
+    buildDesktopOpenCommand("--remote-debugging-port=0", "win32", {
+      env: { LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local" },
+      home: "C:\\Users\\demo",
+      existsFn: (p) => p === winExe,
+    }),
+    { cmd: winExe, args: ["--remote-debugging-port=0"], detached: true }
+  );
+  assert.equal(
+    buildDesktopOpenCommand("--remote-debugging-port=0", "win32", {
+      env: { LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local" },
+      home: "C:\\Users\\demo",
+      existsFn: () => false,
+    }),
+    null
+  );
+});
+
+test("Windows keyring, process detection, and agy.exe discovery helpers", () => {
+  // 1. parseWindowsCredReadOutput
+  assert.equal(parseWindowsCredReadOutput("MISSING\r\n"), null);
+  const sampleJson = buildAgyStoredJson({
+    email: "winuser@gmail.com",
+    token: { access_token: "ya29.win", refresh_token: "1//0win", expiry: "2099-01-01T00:00:00Z" },
+  });
+  const b64 = Buffer.from(sampleJson, "utf8").toString("base64");
+  assert.equal(parseWindowsCredReadOutput(`OK ${b64}\r\n`), sampleJson);
+  assert.throws(() => parseWindowsCredReadOutput("ERROR 5\r\n"), /Win32 5/);
+
+  // 2. fitWindowsCredentialJson trims oversized id_token while keeping id_token_email
+  assert.equal(fitWindowsCredentialJson(sampleJson), sampleJson);
+  const jwtPayload = Buffer.from(JSON.stringify({ email: "huge@gmail.com" })).toString("base64url");
+  const hugeIdToken = `eyJhbGciOiJSUzI1NiJ9.${jwtPayload}.${"x".repeat(2700)}`;
+  const hugeJson = JSON.stringify({
+    auth_method: "consumer",
+    id_token: hugeIdToken,
+    token: { access_token: "ya29.small", refresh_token: "1//0small", expiry: "2099-01-01T00:00:00Z" },
+  });
+  const fitted = fitWindowsCredentialJson(hugeJson);
+  assert.ok(Buffer.byteLength(fitted, "utf8") <= 2560);
+  const fittedObj = JSON.parse(fitted);
+  assert.equal(fittedObj.id_token, undefined);
+  assert.equal(fittedObj.id_token_email, "huge@gmail.com");
+  assert.equal(fittedObj.token.refresh_token, "1//0small");
+
+  // 3. parseWindowsProcessList handles single object & array, filters helper/manager/bg-updater
+  const single = parseWindowsProcessList(
+    JSON.stringify({
+      ProcessId: 4000,
+      ParentProcessId: 100,
+      Name: "Antigravity.exe",
+      ExecutablePath: "D:\\Apps\\Antigravity\\Antigravity.exe",
+      CommandLine: '"D:\\Apps\\Antigravity\\Antigravity.exe"',
+    }),
+    9999
+  );
+  assert.equal(single.appRunning, true);
+  assert.deepEqual(single.appPids, [4000]);
+  assert.equal(single.appExePath, "D:\\Apps\\Antigravity\\Antigravity.exe");
+
+  const multi = parseWindowsProcessList(
+    JSON.stringify([
+      { ProcessId: 4001, ParentProcessId: 4000, Name: "Antigravity.exe", ExecutablePath: "D:\\Apps\\Antigravity\\Antigravity.exe", CommandLine: "Antigravity.exe --type=renderer" },
+      { ProcessId: 4002, ParentProcessId: 1, Name: "Antigravity.exe", ExecutablePath: "C:\\Antigravity Manager\\Antigravity.exe", CommandLine: "Antigravity Manager" },
+      { ProcessId: 5001, ParentProcessId: 1, Name: "agy.exe", ExecutablePath: "C:\\bin\\agy.exe", CommandLine: "agy.exe --bg-updater" },
+      { ProcessId: 5002, ParentProcessId: 9999, Name: "agy.exe", ExecutablePath: "C:\\bin\\agy.exe", CommandLine: "agy.exe usage --json" },
+      { ProcessId: 5003, ParentProcessId: 1, Name: "agy.exe", ExecutablePath: "C:\\bin\\agy.exe", CommandLine: "agy.exe" },
+    ]),
+    9999
+  );
+  assert.equal(multi.appRunning, false);
+  assert.deepEqual(multi.agyPids, [5003]);
+
+  // 4. findWindowsDesktopBinary prioritizes live hintPath over standard install dirs
+  const customHint = "D:\\Apps\\Antigravity\\Antigravity.exe";
+  assert.equal(
+    findWindowsDesktopBinary(customHint, { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "C:\\Users\\u", (p) => p === customHint),
+    customHint
+  );
+
+  // 5. findAgyCandidates on win32 includes PATH, LOCALAPPDATA\agy\bin, Programs\Antigravity\bin, magpie-agy-cli
+  const cands = findAgyCandidates(
+    "",
+    "win32",
+    { Path: "C:\\CustomBin", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" },
+    "C:\\Users\\u"
+  );
+  assert.ok(cands.includes("C:\\CustomBin\\agy.exe"));
+  assert.ok(cands.includes("C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe"));
+  assert.ok(cands.includes("C:\\Users\\u\\AppData\\Local\\Programs\\Antigravity\\bin\\agy.exe"));
+  assert.ok(cands.includes("C:\\Users\\u\\AppData\\Local\\magpie-agy-cli\\agy.exe"));
+});
+
+test("switchToAccount forwards configured desktopLaunchArgs to openDesktop on cold launch and restart", async () => {
+  const dir = tmpDir();
+  try {
+    const store = createStore(dir);
+    store.saveSettings({
+      autoRestartDesktop: true,
+      desktopLaunchArgs: "--remote-debugging-port=0 --proxy-server=http://127.0.0.1:7890",
+    });
+    const { account: acc } = store.upsertAccount({
+      email: "pt@gmail.com",
+      tier: "PRO",
+      token: { access_token: "ya29.pt", refresh_token: "1//0pt", expiry: "2099-01-01T00:00:00Z" },
+    });
+    let keyringValue = buildAgyStoredJson(acc);
+    const keyring = {
+      where: "mock-keychain",
+      async read() { return keyringValue; },
+      async write(v) { keyringValue = v; },
+    };
+
+    let appRunning = false;
+    const openedWith = [];
+    const hooks = {
+      detectProcesses: async () => ({ appRunning, appPids: appRunning ? [301] : [], agyPids: [] }),
+      quitDesktop: async () => { appRunning = false; return true; },
+      openDesktop: async (args) => { openedWith.push(args); appRunning = true; return true; },
+    };
+
+    const r1 = await switchToAccount({ store, keyring, accountId: acc.id, ...hooks });
+    assert.equal(r1.ok, true);
+    assert.deepEqual(r1.launchArgs, ["--remote-debugging-port=0", "--proxy-server=http://127.0.0.1:7890"]);
+    assert.deepEqual(openedWith, [["--remote-debugging-port=0", "--proxy-server=http://127.0.0.1:7890"]]);
+
+    const r2 = await switchToAccount({ store, keyring, accountId: acc.id, ...hooks });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.restartedApp, true);
+    assert.deepEqual(openedWith, [
+      ["--remote-debugging-port=0", "--proxy-server=http://127.0.0.1:7890"],
+      ["--remote-debugging-port=0", "--proxy-server=http://127.0.0.1:7890"],
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("autoRefreshEnabled smart (1+2) & interval strategies with independent active-account interval", async () => {
+  const dir = tmpDir();
+  const accAToken = { access_token: "ya29.a", refresh_token: "1//0a", expiry: "2099-01-01T00:00:00Z" };
+  const accBToken = { access_token: "ya29.b", refresh_token: "1//0b", expiry: "2099-01-01T00:00:00Z" };
+  const accCToken = { access_token: "ya29.c", refresh_token: "1//0c", expiry: "2099-01-01T00:00:00Z" };
+  let mockKeyringValue = buildAgyStoredJson({ email: "a@gmail.com", token: accAToken });
+  const mockKeyring = {
+    where: "mock-keychain",
+    async read() { return mockKeyringValue; },
+    async write(v) { mockKeyringValue = v; },
+  };
+
+  const refreshCalls = [];
+  const mockRefreshAccount = async (account, opts) => {
+    refreshCalls.push({ email: account.email, tierMode: opts.tierMode, checkCredits: opts.checkCredits });
+    return {
+      ok: true,
+      tier: account.tier || "PRO",
+      rawTier: "g1-pro-tier",
+      tierChecked: false,
+      quota: {
+        gemini5h: { id: "gemini-5h", window: "5h", remaining: 15, resetTime: "2099-01-01T05:00:00Z" },
+        geminiWeekly: { id: "gemini-weekly", window: "weekly", remaining: 80, resetTime: "2099-01-07T00:00:00Z" },
+        claude5h: { id: "3p-5h", window: "5h", remaining: 100, resetTime: null },
+        claudeWeekly: { id: "3p-weekly", window: "weekly", remaining: 100, resetTime: null },
+        status: "ok",
+        error: "",
+        refreshedAt: new Date().toISOString(),
+      },
+    };
+  };
+
+  const srv = await startServer({
+    port: 0,
+    dataDir: dir,
+    keyring: mockKeyring,
+    refreshAccount: mockRefreshAccount,
+    schedulerTickMs: 40,
+    schedulerJitterMs: [0, 0],
+  });
+  const base = `http://127.0.0.1:${srv.port}`;
+  const headers = { "x-agy-switcher-key": srv.key, "content-type": "application/json" };
+
+  try {
+    const oldTime = new Date(Date.now() - 10 * 60_000).toISOString();
+    const { account: accA } = srv.store.upsertAccount({
+      email: "a@gmail.com",
+      tier: "PRO",
+      token: accAToken,
+      quota: { status: "ok", gemini5h: { remaining: 100 }, refreshedAt: oldTime },
+    });
+    const { account: accB } = srv.store.upsertAccount({
+      email: "b@gmail.com",
+      tier: "PRO",
+      token: accBToken,
+      quota: { status: "ok", gemini5h: { remaining: 100 }, refreshedAt: oldTime },
+    });
+    srv.store.upsertAccount({
+      email: "banned@gmail.com",
+      tier: "PRO",
+      token: accCToken,
+      quota: { status: "forbidden", error: "403", refreshedAt: oldTime },
+    });
+
+    // 1. Validation rejects invalid strategy or out-of-range intervals
+    const badStrat = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ autoRefreshStrategy: "bogus" }),
+    });
+    assert.equal(badStrat.status, 400);
+
+    const badInt = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ autoRefreshActiveIntervalMin: -1 }),
+    });
+    assert.equal(badInt.status, 400);
+
+    // 2. With master switch OFF, switching A -> B triggers 0 refreshes
+    const swOff = await (await fetch(`${base}/api/accounts/switch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: accB.id, forceWriteOnly: true }),
+    })).json();
+    assert.equal(swOff.ok, true);
+    assert.equal(swOff.previousAccountRefreshId, undefined);
+    assert.equal(refreshCalls.length, 0);
+
+    // 3. Enable smart (1+2) strategy -> switching B -> A refreshes old account B once (lightweight)
+    const setSmart = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ autoRefreshEnabled: true, autoRefreshStrategy: "smart" }),
+    });
+    assert.equal(setSmart.status, 200);
+
+    const swSmart = await (await fetch(`${base}/api/accounts/switch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: accA.id, forceWriteOnly: true }),
+    })).json();
+    assert.equal(swSmart.ok, true);
+    assert.equal(swSmart.previousAccountRefreshId, accB.id);
+
+    // Follow-up refresh with ifStaleMs joins/reuses the fresh result without running a second agy call
+    const joinRes = await (await fetch(`${base}/api/accounts/refresh`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ids: [accB.id], tierMode: "never", checkCredits: false, light: true, ifStaleMs: 30_000 }),
+    })).json();
+    assert.equal(joinRes.ok, true);
+    assert.equal(joinRes.results[0].account.quota.gemini5h.remaining, 15);
+    assert.equal(refreshCalls.length, 1);
+    assert.deepEqual(refreshCalls[0], { email: "b@gmail.com", tierMode: "never", checkCredits: false });
+
+    // Repeat launch on same active account A does NOT trigger old-account refresh
+    const repeatRes = await (await fetch(`${base}/api/accounts/switch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: accA.id, forceWriteOnly: true }),
+    })).json();
+    assert.equal(repeatRes.ok, true);
+    assert.equal(repeatRes.sameAccount, true);
+    assert.equal(repeatRes.previousAccountRefreshId, undefined);
+    assert.equal(refreshCalls.length, 1);
+
+    // 4. Switch to interval strategy: active = 1 min, others = 0 (only active account A should refresh)
+    refreshCalls.length = 0;
+    const snapBefore = await (await fetch(`${base}/api/accounts/snapshot`, { headers })).json();
+    const setIntActiveOnly = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        autoRefreshEnabled: true,
+        autoRefreshStrategy: "interval",
+        autoRefreshActiveIntervalMin: 1,
+        autoRefreshIntervalMin: 0,
+      }),
+    });
+    assert.equal(setIntActiveOnly.status, 200);
+
+    // Wait for scheduler tick to refresh active account A
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(refreshCalls.length, 1);
+    assert.deepEqual(refreshCalls[0], { email: "a@gmail.com", tierMode: "never", checkCredits: false });
+
+    // Snapshot endpoint reports changed version and updated quota
+    const snapAfter = await (await fetch(`${base}/api/accounts/snapshot?since=${snapBefore.version}`, { headers })).json();
+    assert.equal(snapAfter.changed, true);
+    assert.equal(snapAfter.accounts.find((x) => x.id === accA.id).quota.gemini5h.remaining, 15);
+    const snapSame = await (await fetch(`${base}/api/accounts/snapshot?since=${snapAfter.version}`, { headers })).json();
+    assert.equal(snapSame.changed, false);
+
+    // 5. Interval strategy with active = 60 min (not due) & others = 1 min -> refreshes B (due), skips A & banned
+    refreshCalls.length = 0;
+    srv.store.patchAccount(accB.id, {
+      quota: { status: "ok", gemini5h: { remaining: 90 }, refreshedAt: oldTime },
+    });
+    const setIntOthers = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        autoRefreshEnabled: true,
+        autoRefreshStrategy: "interval",
+        autoRefreshActiveIntervalMin: 60,
+        autoRefreshIntervalMin: 1,
+      }),
+    });
+    assert.equal(setIntOthers.status, 200);
+
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(refreshCalls.length, 1);
+    assert.equal(refreshCalls[0].email, "b@gmail.com");
+
+    // 6. Turning master switch OFF stops scheduled refreshes
+    await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ autoRefreshEnabled: false }),
+    });
+    refreshCalls.length = 0;
+    srv.store.patchAccount(accA.id, {
+      quota: { status: "ok", gemini5h: { remaining: 50 }, refreshedAt: oldTime },
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(refreshCalls.length, 0);
   } finally {
     await srv.close();
     fs.rmSync(dir, { recursive: true, force: true });
