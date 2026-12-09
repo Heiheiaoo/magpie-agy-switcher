@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="agy-switcher-key" content="__AGY_SWITCHER_TOKEN_PLACEHOLDER__">
   <title>AGY</title>
-  <link rel="stylesheet" href="style.css?v=52">
+  <link rel="stylesheet" href="style.css?v=53">
 </head>
 <body>
   <div class="app-shell">
@@ -434,7 +434,7 @@
       <h1 id="settings-title">设置</h1>
       <button type="button" class="modal-close" data-close aria-label="关闭">✕</button>
     </div>
-    <form id="settings-form" class="modal-body" novalidate>
+    <div id="settings-form" class="modal-body">
       <div class="field-row">
         <label for="set-launch-args">桌面端启动参数</label>
         <textarea id="set-launch-args" name="desktopLaunchArgs" rows="2" spellcheck="false" autocorrect="off" autocapitalize="none" placeholder="例如：--remote-debugging-port=0" aria-describedby="set-launch-err"></textarea>
@@ -493,11 +493,11 @@
 
       <div class="modal-actions">
         <button type="button" class="btn secondary" data-close>取消</button>
-        <button type="submit" id="btn-save-settings" class="btn primary">保存设置</button>
+        <button type="button" id="btn-save-settings" class="btn primary">保存设置</button>
       </div>
-    </form>
+    </div>
   </dialog>
 
-  <script src="app.js?v=52"></script>
+  <script src="app.js?v=53"></script>
 </body>
 </html>

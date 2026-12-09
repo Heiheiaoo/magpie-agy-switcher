@@ -495,6 +495,9 @@
       `;
       banner.hidden = false;
       $("#banner-import-btn")?.addEventListener("click", () => openAddDialog("local"));
+    } else if (ui.state?.keyringError) {
+      banner.innerHTML = `<p>无法读取本机凭据（${esc(ui.state.keyringWhere || "系统凭据")}）：${esc(ui.state.keyringError)}</p>`;
+      banner.hidden = false;
     } else if (ui.state?.agy && !ui.state.agy.ok) {
       banner.innerHTML = `<p>未检测到本机 <code>agy</code> CLI（建议 <code>&gt;= 1.5.22</code>），手动刷新额度需要依赖官方 agy。</p>`;
       banner.hidden = false;
@@ -1941,7 +1944,7 @@
   }
 
   async function submitSettingsForm(ev) {
-    ev.preventDefault();
+    ev?.preventDefault?.();
     if (!syncSettingsLaunchArgs({ showError: true })) {
       $("#set-launch-args").focus();
       return;
@@ -2354,13 +2357,13 @@
     $("#btn-recycle").addEventListener("click", openRecycleDialog);
     $("#btn-settings").addEventListener("click", openSettingsDialog);
 
-    $("#settings-form").addEventListener("submit", submitSettingsForm);
+    $("#btn-save-settings").addEventListener("click", submitSettingsForm);
     $("#set-launch-args").addEventListener("input", () => syncSettingsLaunchArgs({ showError: false }));
     $("#set-launch-args").addEventListener("blur", () => syncSettingsLaunchArgs({ showError: true }));
     $("#set-launch-args").addEventListener("keydown", (ev) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) {
         ev.preventDefault();
-        $("#settings-form").requestSubmit();
+        submitSettingsForm();
       }
     });
     $("#btn-preset-powertools").addEventListener("click", togglePowertoolsDebugArg);
@@ -2391,8 +2394,9 @@
       inp.addEventListener("input", () => syncSettingsRefreshStrategy({ showError: false }));
       inp.addEventListener("blur", () => syncSettingsRefreshStrategy({ showError: true }));
       inp.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" && (ev.isComposing || ev.keyCode === 229)) {
+        if (ev.key === "Enter") {
           ev.preventDefault();
+          if (!ev.isComposing && ev.keyCode !== 229) submitSettingsForm();
         }
       });
     }

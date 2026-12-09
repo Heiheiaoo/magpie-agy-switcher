@@ -13,6 +13,7 @@ import {
   parseAgyStoredJson,
   parseWindowsCredReadOutput,
   fitWindowsCredentialJson,
+  encodePowerShellCommand,
 } from "../lib/keyring.mjs";
 import {
   parseAgyUsageJson,
@@ -27,6 +28,7 @@ import {
   buildDesktopOpenCommand,
   parseWindowsProcessList,
   findWindowsDesktopBinary,
+  resolveActiveAccountEmail,
 } from "../lib/switcher.mjs";
 import { startServer, buildOpenUrlCommand } from "../lib/server.mjs";
 
@@ -674,6 +676,31 @@ test("Windows keyring, process detection, and agy.exe discovery helpers", () => 
   assert.ok(cands.includes("C:\\Users\\u\\AppData\\Local\\agy\\bin\\agy.exe"));
   assert.ok(cands.includes("C:\\Users\\u\\AppData\\Local\\Programs\\Antigravity\\bin\\agy.exe"));
   assert.ok(cands.includes("C:\\Users\\u\\AppData\\Local\\magpie-agy-cli\\agy.exe"));
+
+  // 6. encodePowerShellCommand outputs pure UTF-16LE base64 with CRLF line endings
+  const enc = encodePowerShellCommand("Write-Output \"hi\"\nexit 0");
+  assert.match(enc, /^[A-Za-z0-9+/=]+$/);
+  assert.equal(Buffer.from(enc, "base64").toString("utf16le"), "Write-Output \"hi\"\r\nexit 0");
+
+  // 7. resolveActiveAccountEmail matches by refresh_token when keyring JSON omits id_token_email
+  const noEmailRaw = JSON.stringify({
+    auth_method: "consumer",
+    token: { access_token: "ya29.x", refresh_token: "1//0match", expiry: "2099-01-01T00:00:00Z" },
+  });
+  const parsedNoEmail = parseAgyStoredJson(noEmailRaw);
+  assert.equal(parsedNoEmail.email, "");
+  assert.equal(
+    resolveActiveAccountEmail(
+      { email: "", parsed: parsedNoEmail, error: "" },
+      [{ email: "matched@gmail.com", token: { refresh_token: "1//0match" } }]
+    ),
+    "matched@gmail.com"
+  );
+
+  // 8. ui/index.html avoids <form> / type="submit" so sandboxed WebView2 frames never swallow saves
+  const uiHtml = fs.readFileSync(new URL("../ui/index.html", import.meta.url), "utf8");
+  assert.equal(/<form\b/i.test(uiHtml), false);
+  assert.equal(/type="submit"/i.test(uiHtml), false);
 });
 
 test("switchToAccount forwards configured desktopLaunchArgs to openDesktop on cold launch and restart", async () => {
