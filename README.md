@@ -57,7 +57,7 @@ magpie plugin add magpie-agy-switcher
 - **本机写入范围**：
   - 插件数据目录（默认 `<magpie-config-dir>/agy-switcher/`，权限 `0700`，JSON 文件 `0600`）：保存账号库、分组、回收站、历史记录、设置、切前钥匙串备份及隔离 `homes/`。
   - 仅在用户主动点击「切换」时写入系统钥匙串项 `service="gemini", account="antigravity"`（Linux 下为 `~/.gemini/antigravity-cli/antigravity-oauth-token`）。
-- **本机只读范围**：仅在用户打开“一键迁移本机”并勾选来源时，只读扫描对应本地路径；不会修改或删除原工具的任何数据。
+- **本机只读范围**：加载页面时仅只读探测本机是否存在 `~/.antigravity_tools/accounts`、`~/.antigravity_cockpit/account_groups.sqlite`（仅读分组名）与 `~/.local/state/magpie-agy-bridge/accounts` 及条目计数（不读取凭据内容）；仅在用户打开「一键迁移本机」并手动勾选对应来源点击导入后，才只读导入所选账号/分组，绝不会修改或删除原工具的任何数据。
 - **网络请求**：插件本身不向任何外部 API 发起 HTTP 请求；登录与额度查询全部委托本机官方 `agy` 二进制执行。
 
 ## 本地开发与测试

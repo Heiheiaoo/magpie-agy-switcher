@@ -292,6 +292,19 @@ test("HTTP server enforces Host/Key guards and handles full API workflow", async
       body: JSON.stringify({ sources: [] }),
     });
     assert.equal(emptyImp.status, 400);
+
+    // 10. static path traversal guard and settings whitelist
+    const trav = await fetch(`${base}/../package.json`);
+    assert.equal(trav.status, 404);
+    const setRes = await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ privacyMask: true, unexpectedKey: "ignored" }),
+    });
+    const setData = await setRes.json();
+    assert.equal(setRes.status, 200);
+    assert.equal(setData.settings.privacyMask, true);
+    assert.equal("unexpectedKey" in setData.settings, false);
   } finally {
     await srv.close();
     fs.rmSync(dir, { recursive: true, force: true });
