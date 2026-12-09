@@ -736,10 +736,15 @@ test("Windows keyring, process detection, and agy.exe discovery helpers", () => 
     "matched@gmail.com"
   );
 
-  // 8. ui/index.html avoids <form> / type="submit" so sandboxed WebView2 frames never swallow saves
+  // 8. ui/index.html avoids <form> / type="submit" and pre-renders default group tab; closedBy fallback ignores inner dropdowns; card emails remain selectable
   const uiHtml = fs.readFileSync(new URL("../ui/index.html", import.meta.url), "utf8");
   assert.equal(/<form\b/i.test(uiHtml), false);
   assert.equal(/type="submit"/i.test(uiHtml), false);
+  assert.ok(uiHtml.includes('data-group-id="ALL"'));
+  const uiJs = fs.readFileSync(new URL("../ui/app.js", import.meta.url), "utf8");
+  assert.ok(uiJs.includes("if (ev.target !== dlg) return false;"));
+  const uiCss = fs.readFileSync(new URL("../ui/style.css", import.meta.url), "utf8");
+  assert.match(uiCss, /\.card-email[\s\S]*?user-select:\s*text/);
 });
 
 test("switchToAccount forwards configured desktopLaunchArgs to openDesktop on cold launch and restart", async () => {

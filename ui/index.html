@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="agy-switcher-key" content="__AGY_SWITCHER_TOKEN_PLACEHOLDER__">
   <title>AGY</title>
-  <link rel="stylesheet" href="style.css?v=55">
+  <link rel="stylesheet" href="style.css?v=65">
 </head>
 <body>
   <div class="app-shell">
@@ -55,7 +55,9 @@
 
         <nav class="group-tabs-scroll" aria-label="账号分组">
           <div class="group-tabs-center">
-            <div id="group-tabs" class="group-tabs" role="tablist"></div>
+            <div id="group-tabs" class="group-tabs" role="tablist">
+              <button type="button" class="group-tab" role="tab" data-group-id="ALL" aria-selected="true"><span>全部</span></button>
+            </div>
             <button type="button" id="btn-manage-groups" class="tab-add-btn" aria-label="新建或管理分组" title="新建 / 管理分组">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
                 <path d="M8 3.5v9M3.5 8h9" stroke-linecap="round"/>
@@ -498,6 +500,6 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=55"></script>
+  <script src="app.js?v=65"></script>
 </body>
 </html>

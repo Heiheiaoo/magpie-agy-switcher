@@ -272,6 +272,7 @@
       if (!("closedBy" in HTMLDialogElement.prototype) && dlg.getAttribute("closedby") === "any") {
         let downOutside = false;
         const outside = (ev) => {
+          if (ev.target !== dlg) return false;
           const r = dlg.getBoundingClientRect();
           return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
         };
@@ -583,19 +584,27 @@
     `;
   }
 
-  function renderSwitchControl(acc, isSw) {
+  function renderSwitchControl(acc, isSw, { compact = false } = {}) {
     const busy = Boolean(ui.switchingId);
+    const appRunning = Boolean(ui.state?.running?.appRunning);
     const label = acc.active
-      ? `重新启动当前账号 ${acc.email}`
+      ? `${appRunning ? "重新启动" : "启动"}当前账号 ${acc.email}`
       : `切换并启动 ${acc.email}`;
     const tip = acc.active
-      ? "当前生效账号 · 点击启动 / 重启 Antigravity 桌面端"
-      : "切换并启动 Antigravity 桌面端 / agy";
+      ? `当前使用中 · 点击${appRunning ? "重启" : "启动"} Antigravity 桌面端`
+      : "切换到此账号并按设置启动 Antigravity";
+    const text = acc.active
+      ? (isSw ? (appRunning ? "重启中" : "启动中") : (appRunning ? "重启" : "启动"))
+      : (isSw ? "切号中" : "切号");
+    const icon = acc.active
+      ? (isSw || appRunning
+          ? `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 2.6v4.2M5.1 4.2a4.6 4.6 0 1 0 5.8 0" stroke-linecap="round"/></svg>`
+          : `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M5.2 3.8 12 8l-6.8 4.2V3.8Z" stroke-linejoin="round"/></svg>`)
+      : `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M3 5.5h9.5m0 0L9.8 3m2.7 2.5L9.8 8M13 10.5H3.5m0 0L6.2 8m-2.7 2.5 2.7 2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     return `
-      <button type="button" class="btn-switch ${acc.active ? "is-active" : ""} ${isSw ? "spinning" : ""}" data-act="switch" data-id="${esc(acc.id)}" aria-label="${esc(label)}" title="${esc(tip)}" ${isSw ? 'aria-busy="true"' : ""} ${busy ? "disabled" : ""}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
-          <path d="M3 5.5h9.5m0 0L9.8 3m2.7 2.5L9.8 8M13 10.5H3.5m0 0L6.2 8m-2.7 2.5 2.7 2.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+      <button type="button" class="btn-switch ${compact ? "is-compact" : ""} ${acc.active ? "is-active" : ""} ${isSw ? "spinning" : ""}" data-act="switch" data-id="${esc(acc.id)}" aria-label="${esc(label)}" title="${esc(tip)}" ${isSw ? 'aria-busy="true"' : ""} ${busy ? "disabled" : ""}>
+        ${icon}
+        ${compact ? "" : `<span>${text}</span>`}
       </button>
     `;
   }
@@ -773,8 +782,8 @@
             ${renderListQuota(acc, q.claude5h, hasRef)}
             ${renderListQuota(acc, q.claudeWeekly, hasRef)}
             <div class="list-ops">
-              ${renderSwitchControl(acc, isSw)}
               ${renderToolIcons(acc, { compact: true })}
+              ${renderSwitchControl(acc, isSw, { compact: true })}
             </div>
           </div>
         `;
@@ -801,7 +810,7 @@
       const groupName = acc.groupId ? groupMap.get(acc.groupId) : "";
       const showGroup = ui.groupId === "ALL" && Boolean(groupName);
       const creditsVal = typeof q.credits === "number" ? q.credits : 0;
-      const metaTime = fmtShortTime(q.refreshedAt);
+      const metaTime = q.refreshedAt ? `刷新 ${fmtShortTime(q.refreshedAt)}` : "未刷新";
       const isSw = ui.switchingId === acc.id;
 
       const hasExtraMeta = creditsVal > 0;
@@ -844,12 +853,12 @@
           ` : ""}
 
           <div class="card-foot">
-            <div class="foot-left">
+            <span class="foot-time" title="上次刷新：${esc(fmtDateTime(q.refreshedAt))}">${esc(metaTime)}</span>
+            <div class="foot-right">
+              <div class="foot-tools" role="group" aria-label="账号操作">
+                ${renderToolIcons(acc)}
+              </div>
               ${renderSwitchControl(acc, isSw)}
-              <span class="foot-time" title="上次刷新：${esc(fmtDateTime(q.refreshedAt))}">${esc(metaTime)}</span>
-            </div>
-            <div class="foot-tools" role="group" aria-label="账号操作">
-              ${renderToolIcons(acc)}
             </div>
           </div>
         </article>
@@ -865,20 +874,22 @@
   }
 
   let snapshotSyncTimer = null;
+  let pointerPressedInPage = false;
 
-  async function syncSnapshotFromServer() {
+  async function syncSnapshotFromServer({ skipNoopRender = false } = {}) {
     if (!ui.state?.settings?.autoRefreshEnabled) return;
     if (document.visibilityState !== "visible") return;
-    if (ui.patrol || ui.switchingId || document.body.classList.contains("is-reordering")) return;
+    if (pointerPressedInPage || ui.patrol || ui.switchingId || document.body.classList.contains("is-reordering")) return;
     try {
       const qs = ui.stateVersion > 0 ? `?since=${encodeURIComponent(ui.stateVersion)}` : "";
       const snap = await api(`api/accounts/snapshot${qs}`);
       if (snap?.version) ui.stateVersion = snap.version;
+      if (pointerPressedInPage || ui.patrol || ui.switchingId || document.body.classList.contains("is-reordering")) return;
       if (snap?.changed && Array.isArray(snap.accounts) && ui.state) {
         ui.state.accounts = snap.accounts;
         if (typeof snap.activeEmail === "string") ui.state.activeEmail = snap.activeEmail;
         renderAll();
-      } else if (ui.state?.settings?.autoRefreshEnabled) {
+      } else if (!skipNoopRender && ui.state?.settings?.autoRefreshEnabled) {
         renderAccounts();
       }
     } catch {}
@@ -2122,21 +2133,12 @@
       renderAll();
     });
 
-    $("#group-tabs").addEventListener("mousedown", (e) => {
-      if (e.button !== 0) return;
-      const tab = e.target.closest(".group-tab[data-group-id]");
-      if (!tab) return;
-      e.preventDefault();
-      clearSelection();
-    });
-
     // 顶部分组条：1:1 丝滑跟手左右拖动 + FLIP 平滑让位 + 松手缓动落位（「全部」固定首位）
     let tabSettleTimer = null;
     $("#group-tabs").addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       const tab = e.target.closest(".group-tab[data-group-id]");
       if (!tab || tab.dataset.groupId === "ALL") return;
-      e.preventDefault();
       clearSelection();
       const bar = $("#group-tabs");
       if (tabSettleTimer) {
@@ -2164,7 +2166,7 @@
       const onMove = (ev) => {
         if (ended) return;
         const dxRaw = (ev.clientX - startX) + ((scroller ? scroller.scrollLeft : 0) - initialScrollLeft);
-        if (!dragging && Math.abs(dxRaw) < 5) return;
+        if (!dragging && Math.abs(dxRaw) < 6) return;
         if (!dragging) {
           dragging = true;
           suppressGroupClick = true;
@@ -2172,6 +2174,7 @@
           tab.classList.add("is-dragging");
           tab.style.transition = "none";
         }
+        ev.preventDefault();
         clearSelection();
 
         const visualLeft = Math.max(minLeft, Math.min(maxLeft, initialOffsetLeft + dxRaw));
@@ -2401,11 +2404,16 @@
         }
       });
     }
+    document.addEventListener("pointerdown", () => { pointerPressedInPage = true; }, true);
+    const clearPointerPress = () => { pointerPressedInPage = false; };
+    window.addEventListener("pointerup", clearPointerPress, true);
+    window.addEventListener("pointercancel", clearPointerPress, true);
+    window.addEventListener("blur", clearPointerPress);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") syncSnapshotFromServer();
+      if (document.visibilityState === "visible") syncSnapshotFromServer({ skipNoopRender: true });
     });
     window.addEventListener("focus", () => {
-      syncSnapshotFromServer();
+      syncSnapshotFromServer({ skipNoopRender: true });
     });
 
     const toggleCurrentPageSelect = (checked) => {
@@ -2969,5 +2977,18 @@
 
   wireDialogsAndToolbar();
   bindEvents();
-  loadState().catch((err) => toast(`加载失败: ${err.message}`, "err"));
+  (async function initLoad() {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await loadState();
+        return;
+      } catch (err) {
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        } else {
+          toast(`加载失败: ${err.message}`, "err");
+        }
+      }
+    }
+  })();
 })();
