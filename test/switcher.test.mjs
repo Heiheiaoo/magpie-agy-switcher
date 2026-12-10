@@ -18,11 +18,13 @@ import {
 import {
   parseAgyUsageJson,
   classifyAgyError,
+  sanitizeAgyRawError,
+  pruneHomeLogs,
   shouldProbeTierSmart,
   validateAgyPath,
   findAgyCandidates,
 } from "../lib/agy.mjs";
-import { parseManualImportInput, buildExportPayload } from "../lib/importer.mjs";
+import { parseManualImportInput, buildExportPayload, importFromLocalSources } from "../lib/importer.mjs";
 import {
   switchToAccount,
   buildDesktopOpenCommand,
@@ -124,6 +126,17 @@ test("classifyAgyError detects TOS ban, verification, license #3501, and expired
   const ver = classifyAgyError("Verification Required: https://accounts.google.com/verify?x=1");
   assert.equal(ver.status, "verification");
   assert.equal(ver.verifyUrl, "https://accounts.google.com/verify?x=1");
+  const verJson = classifyAgyError(JSON.stringify({
+    reason: "VALIDATION_REQUIRED",
+    validation_learn_more_url: "https://support.google.com/accounts?p=al_alert",
+    validation_url: "https://accounts.google.com/v3/signin/continue?plt=abc123&authuser",
+  }));
+  assert.equal(verJson.status, "verification");
+  assert.equal(verJson.verifyUrl, "https://accounts.google.com/v3/signin/continue?plt=abc123&authuser");
+  const verPunct = classifyAgyError("Verify your account (https://accounts.google.com/v3/signin/continue?plt=xyz).");
+  assert.equal(verPunct.verifyUrl, "https://accounts.google.com/v3/signin/continue?plt=xyz");
+  const verEscaped = classifyAgyError('VALIDATION_REQUIRED "url":"https:\\/\\/accounts.google.com\\/v3\\/signin\\/continue?plt=esc\\u0026authuser"');
+  assert.equal(verEscaped.verifyUrl, "https://accounts.google.com/v3/signin/continue?plt=esc&authuser");
   assert.equal(classifyAgyError("invalid_grant").status, "expired");
 });
 
@@ -980,6 +993,384 @@ test("autoRefreshEnabled smart (1+2) & interval strategies with independent acti
     });
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(refreshCalls.length, 0);
+  } finally {
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("verify-link API refreshes expired verification URLs, preserves token on empty renewal, and auto-recovers once verified", async () => {
+  const dir = tmpDir();
+  const mockKeyring = {
+    where: "mock-keychain",
+    async read() { return null; },
+    async write() {},
+  };
+
+  let seq = 0;
+  const calls = [];
+  const mockRefreshAccount = async (account, opts) => {
+    seq++;
+    calls.push({
+      email: account.email,
+      tierMode: opts.tierMode,
+      checkCredits: opts.checkCredits,
+      forceTokenRefresh: opts.forceTokenRefresh,
+    });
+    const now = new Date().toISOString();
+    if (seq === 1) {
+      // Still needs verification -> returns fresh plt link, and simulates empty access_token renewal that must not clobber stored token
+      return {
+        ok: false,
+        quota: {
+          ...(account.quota || {}),
+          status: "verification",
+          error: "需要完成 Google 账号验证",
+          verifyUrl: "https://accounts.google.com/v3/signin/continue?plt=fresh1&authuser",
+          verifyUrlAt: now,
+          refreshedAt: now,
+        },
+        renewedToken: { obj: { token: { access_token: "", refresh_token: account.token.refresh_token } } },
+      };
+    }
+    if (seq === 2) {
+      // Forced refresh gets another newer plt link
+      return {
+        ok: false,
+        quota: {
+          ...(account.quota || {}),
+          status: "verification",
+          error: "需要完成 Google 账号验证",
+          verifyUrl: "https://accounts.google.com/v3/signin/continue?plt=fresh2&authuser",
+          verifyUrlAt: now,
+          refreshedAt: now,
+        },
+        renewedToken: { obj: { token: { access_token: "ya29.renewed", refresh_token: account.token.refresh_token } } },
+      };
+    }
+    // 3rd call: user completed verification -> recovers immediately
+    return {
+      ok: true,
+      tier: "PRO",
+      rawTier: "g1-pro-tier",
+      tierChecked: false,
+      quota: {
+        gemini5h: { id: "gemini-5h", window: "5h", remaining: 100, resetTime: null },
+        geminiWeekly: { id: "gemini-weekly", window: "weekly", remaining: 88, resetTime: "2099-01-07T00:00:00Z" },
+        claude5h: { id: "3p-5h", window: "5h", remaining: 100, resetTime: null },
+        claudeWeekly: { id: "3p-weekly", window: "weekly", remaining: 100, resetTime: null },
+        credits: 0,
+        status: "ok",
+        error: "",
+        verifyUrl: "",
+        verifyUrlAt: null,
+        refreshedAt: now,
+      },
+    };
+  };
+
+  const srv = await startServer({
+    port: 0,
+    dataDir: dir,
+    keyring: mockKeyring,
+    refreshAccount: mockRefreshAccount,
+  });
+  const base = `http://127.0.0.1:${srv.port}`;
+  const headers = { "x-agy-switcher-key": srv.key, "content-type": "application/json" };
+
+  try {
+    const staleAt = new Date(Date.now() - 20 * 60_000).toISOString();
+    const { account } = srv.store.upsertAccount({
+      email: "verifyme@gmail.com",
+      tier: "PRO",
+      token: { access_token: "ya29.original", refresh_token: "1//0ver", expiry: "2099-01-01T00:00:00Z" },
+      quota: {
+        status: "verification",
+        error: "需要完成 Google 账号验证",
+        verifyUrl: "https://accounts.google.com/v3/signin/continue?plt=expired0&authuser",
+        verifyUrlAt: staleAt,
+        refreshedAt: staleAt,
+      },
+    });
+
+    // 1. Stale link automatically refreshes via lightweight agy call with forceTokenRefresh
+    const r1 = await (await fetch(`${base}/api/accounts/verify-link`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: account.id }),
+    })).json();
+    assert.equal(r1.ok, true);
+    assert.equal(r1.refreshed, true);
+    assert.equal(r1.recovered, false);
+    assert.equal(r1.verifyUrl, "https://accounts.google.com/v3/signin/continue?plt=fresh1&authuser");
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], {
+      email: "verifyme@gmail.com",
+      tierMode: "never",
+      checkCredits: false,
+      forceTokenRefresh: true,
+    });
+    // Empty access_token in renewedToken must not overwrite original access_token
+    assert.equal(srv.store.findAccount(account.id).token.access_token, "ya29.original");
+
+    // 2. Subsequent non-forced call within maxAgeMs reuses fresh link without hitting agy again
+    const rCached = await (await fetch(`${base}/api/accounts/verify-link`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: account.id, maxAgeMs: 90_000 }),
+    })).json();
+    assert.equal(rCached.ok, true);
+    assert.equal(rCached.refreshed, false);
+    assert.equal(rCached.verifyUrl, "https://accounts.google.com/v3/signin/continue?plt=fresh1&authuser");
+    assert.equal(calls.length, 1);
+
+    // 3. Forced call fetches a brand-new plt link and saves non-empty renewed access_token
+    const rForced = await (await fetch(`${base}/api/accounts/verify-link`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: account.id, force: true }),
+    })).json();
+    assert.equal(rForced.ok, true);
+    assert.equal(rForced.refreshed, true);
+    assert.equal(rForced.verifyUrl, "https://accounts.google.com/v3/signin/continue?plt=fresh2&authuser");
+    assert.equal(calls.length, 2);
+    assert.equal(srv.store.findAccount(account.id).token.access_token, "ya29.renewed");
+
+    // 4. After verification passes, verify-link auto-recovers account & clears verifyUrl
+    const rRec = await (await fetch(`${base}/api/accounts/verify-link`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: account.id, force: true }),
+    })).json();
+    assert.equal(rRec.ok, true);
+    assert.equal(rRec.recovered, true);
+    assert.equal(rRec.status, "ok");
+    assert.equal(rRec.verifyUrl, "");
+    assert.equal(rRec.account.quota.status, "ok");
+    assert.equal(rRec.account.quota.geminiWeekly.remaining, 88);
+    assert.equal(rRec.account.quota.verifyUrl, "");
+    assert.equal(rRec.account.quota.verifyUrlAt, null);
+  } finally {
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildOpenUrlCommand supports cross-platform incognito browsers and clean fallback", () => {
+  const url = "https://accounts.google.com/v3/signin/continue?sarp=1&authuser";
+  const macChrome = buildOpenUrlCommand(url, "darwin", {
+    incognito: true,
+    existsFn: (p) => p === "/Applications/Google Chrome.app",
+  });
+  assert.equal(macChrome.incognitoUsed, true);
+  assert.equal(macChrome.browser, "Chrome");
+  assert.deepEqual(macChrome.args, ["-na", "/Applications/Google Chrome.app", "--args", "--incognito", url]);
+
+  const macFallback = buildOpenUrlCommand(url, "darwin", {
+    incognito: true,
+    existsFn: () => false,
+  });
+  assert.equal(macFallback.incognitoUsed, false);
+  assert.equal(macFallback.cmd, "open");
+  assert.deepEqual(macFallback.args, [url]);
+
+  const winEdge = buildOpenUrlCommand(url, "win32", {
+    incognito: true,
+    env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsFn: (p) => p === "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  });
+  assert.equal(winEdge.incognitoUsed, true);
+  assert.equal(winEdge.browser, "Edge");
+  assert.equal(winEdge.detached, true);
+  assert.deepEqual(winEdge.args, ["--inprivate", url]);
+});
+
+test("sanitizeAgyRawError redacts tokens/JWT/plt and pruneHomeLogs keeps only newest logs", () => {
+  const raw = [
+    "I1210 11:40:49.123 10 server.go:1] noisy glog line",
+    "Authorization: Bearer ya29.secretAccessToken12345",
+    "refresh_token=1//0gSecretRefreshToken999",
+    "jwt=eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6ImFAYi5jb20ifQ.sig1234567890",
+    "https://accounts.google.com/v3/signin/continue?plt=AKgnsbSecretToken&authuser",
+  ].join("\n");
+  const clean = sanitizeAgyRawError(raw);
+  assert.ok(!clean.includes("noisy glog line"));
+  assert.ok(!clean.includes("secretAccessToken"));
+  assert.ok(!clean.includes("SecretRefreshToken"));
+  assert.ok(!clean.includes("eyJhbGciOiJSUzI1NiJ9"));
+  assert.ok(!clean.includes("AKgnsbSecretToken"));
+  assert.ok(clean.includes("Bearer [REDACTED]"));
+  assert.ok(clean.includes("plt=[REDACTED]"));
+
+  const dir = tmpDir();
+  try {
+    const logDir = path.join(dir, ".gemini", "antigravity-cli", "log");
+    fs.mkdirSync(logDir, { recursive: true });
+    for (let i = 1; i <= 6; i++) {
+      const f = path.join(logDir, `cli-20261210_12000${i}.log`);
+      fs.writeFileSync(f, `log ${i}`);
+      const t = new Date(Date.now() - (10 - i) * 1000);
+      fs.utimesSync(f, t, t);
+    }
+    fs.writeFileSync(path.join(logDir, "keep-note.txt"), "keep");
+    const removed = pruneHomeLogs(dir, { keep: 3 });
+    assert.equal(removed, 3);
+    const left = fs.readdirSync(logDir).sort();
+    assert.deepEqual(left, [
+      "cli-20261210_120004.log",
+      "cli-20261210_120005.log",
+      "cli-20261210_120006.log",
+      "keep-note.txt",
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("server enforces switch mutex (409), cache stats/clear preserves tokens, incognito setting, and recycle bin bulk + import skip", async () => {
+  const dir = tmpDir();
+  let releaseSwitch;
+  let switchCalls = 0;
+  const mockSwitch = async ({ accountId }) => {
+    switchCalls++;
+    await new Promise((r) => { releaseSwitch = r; });
+    return { ok: true, sameAccount: false, from: "", to: accountId, message: "switched" };
+  };
+  const openUrlCalls = [];
+  const mockOpenUrl = async (href, opts) => {
+    openUrlCalls.push({ href, incognito: Boolean(opts?.incognito) });
+    return { incognitoUsed: Boolean(opts?.incognito), browser: opts?.incognito ? "Chrome" : "" };
+  };
+  const mockKeyring = {
+    where: "mock-keychain",
+    async read() {
+      return buildAgyStoredJson({
+        email: "deleted@gmail.com",
+        token: { access_token: "ya29.del", refresh_token: "1//0del", expiry: "2099-01-01T00:00:00Z" },
+      });
+    },
+    async write() {},
+  };
+
+  const srv = await startServer({
+    port: 0,
+    dataDir: dir,
+    keyring: mockKeyring,
+    openUrl: mockOpenUrl,
+    switchAccount: mockSwitch,
+  });
+  const base = `http://127.0.0.1:${srv.port}`;
+  const headers = { "x-agy-switcher-key": srv.key, "content-type": "application/json" };
+
+  try {
+    const { account: a1 } = srv.store.upsertAccount({
+      email: "a1@gmail.com",
+      tier: "PRO",
+      token: { access_token: "ya29.a1", refresh_token: "1//0a1", expiry: "2099-01-01T00:00:00Z" },
+    });
+    const { account: a2 } = srv.store.upsertAccount({
+      email: "deleted@gmail.com",
+      tier: "FREE",
+      token: { access_token: "ya29.del", refresh_token: "1//0del", expiry: "2099-01-01T00:00:00Z" },
+    });
+
+    // 1. Concurrent switch returns 409 switch_in_progress
+    const p1 = fetch(`${base}/api/accounts/switch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: a1.id }),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    const r2 = await fetch(`${base}/api/accounts/switch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: a1.id }),
+    });
+    assert.equal(r2.status, 409);
+    const j2 = await r2.json();
+    assert.equal(j2.blocked, "switch_in_progress");
+    releaseSwitch();
+    const r1 = await p1;
+    assert.equal(r1.status, 200);
+    assert.equal(switchCalls, 1);
+
+    // 2. Incognito setting + per-request override on /api/open-url
+    await fetch(`${base}/api/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ openUrlIncognito: true }),
+    });
+    const openDefault = await (await fetch(`${base}/api/open-url`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ url: "https://accounts.google.com/o/oauth2/auth" }),
+    })).json();
+    assert.equal(openDefault.incognitoUsed, true);
+    assert.equal(openDefault.browser, "Chrome");
+
+    const openNormal = await (await fetch(`${base}/api/open-url`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ url: "https://accounts.google.com/o/oauth2/auth", incognito: false }),
+    })).json();
+    assert.equal(openNormal.incognitoUsed, false);
+    assert.equal(openUrlCalls.length, 2);
+
+    // 3. Isolated homes cache stats & clear (preserves antigravity-oauth-token, removes logs/builtin/orphan)
+    const h1 = srv.store.homePathOf(a1.homeId);
+    const cliDir = path.join(h1, ".gemini", "antigravity-cli");
+    fs.mkdirSync(path.join(cliDir, "log"), { recursive: true });
+    fs.mkdirSync(path.join(cliDir, "builtin"), { recursive: true });
+    const tokPath = path.join(cliDir, "antigravity-oauth-token");
+    fs.writeFileSync(tokPath, '{"token":{"refresh_token":"1//0a1"}}');
+    fs.writeFileSync(path.join(cliDir, "log", "cli-1.log"), "x".repeat(2048));
+    fs.writeFileSync(path.join(cliDir, "builtin", "big.js"), "y".repeat(4096));
+    const orphanDir = srv.store.homePathOf("deadbeef12345678");
+    fs.writeFileSync(path.join(orphanDir, "junk.tmp"), "z".repeat(1024));
+
+    const stats = await (await fetch(`${base}/api/cache/stats`, { headers })).json();
+    assert.equal(stats.ok, true);
+    assert.ok(stats.logBytes >= 2048);
+    assert.ok(stats.builtinBytes >= 4096);
+    assert.equal(stats.orphanCount, 1);
+
+    const cleared = await (await fetch(`${base}/api/cache/clear`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    })).json();
+    assert.equal(cleared.ok, true);
+    assert.ok(cleared.freedBytes >= 7168);
+    assert.equal(cleared.removedOrphans, 1);
+    assert.equal(fs.existsSync(tokPath), true);
+    assert.equal(fs.existsSync(path.join(cliDir, "builtin")), false);
+    assert.equal(fs.existsSync(orphanDir), false);
+
+    // 4. Recycle bin: local import skips deleted account; bulk restore & purge all work
+    srv.store.moveToRecycleBin([a2.id]);
+    const imp = await importFromLocalSources(srv.store, mockKeyring, { sources: ["keyring"] });
+    assert.equal(imp.imported, 0);
+    assert.equal(imp.skippedDeleted, 1);
+    assert.equal(srv.store.getAccounts().length, 1);
+
+    const restoreAll = await (await fetch(`${base}/api/recycle-bin/restore`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ all: true }),
+    })).json();
+    assert.equal(restoreAll.restoredCount, 1);
+    assert.equal(srv.store.getAccounts().length, 2);
+    assert.equal(srv.store.getRecycleBin().length, 0);
+
+    srv.store.moveToRecycleBin([a1.id, a2.id]);
+    const purgeAll = await (await fetch(`${base}/api/recycle-bin/purge`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ all: true }),
+    })).json();
+    assert.equal(purgeAll.purgedCount, 2);
+    assert.equal(srv.store.getRecycleBin().length, 0);
+    assert.equal(fs.existsSync(h1), false);
   } finally {
     await srv.close();
     fs.rmSync(dir, { recursive: true, force: true });

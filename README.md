@@ -19,19 +19,20 @@
 - **多账号库与拖拽分组**：卡片 / 列表双视图，支持新建、重命名、删除分组以及顶部标签栏 / 弹窗内流畅拖拽排序。
 - **档位筛选与多维排序**：支持 `ULTRA / PRO / FREE / 异常` 档位筛选，以及按综合配额、Gemini 5h / 周、Claude 5h / 周、刷新时间、切换时间、邮箱排序。
 - **100% 官方 `agy` CLI 按需体检**：
-  - 额度查询仅在隔离 `HOME` 中调用本机官方 `agy usage --json`（Gemini 5h / 周、Claude 5h / 周）。
+  - 额度查询仅在隔离 `HOME` 中调用本机官方 `agy usage --json`（Gemini 5h / 周、Claude 5h / 周），并自动轮转清理隔离目录旧日志；设置页支持查看隔离目录缓存占用与一键安全清理（绝不触碰账号凭据）。
   - 档位核对仅通过官方 `agy acp` 握手读取 `_meta.antigravity.tier.id`，**不发送对话 prompt**；批量“智能体检”仅在窗口结构与原档位矛盾或档位未知时按需补查。
+  - **Google 验证链接自动换新与诊断**：需验证账号点击「验证 / 复制」时自动处理短时效 `plt` 链接换新（若已通过验证则直接自动恢复配额）；支持优先用无痕窗口（Chrome / Edge / Brave / Firefox）打开验证与登录链接，并在账号详情提供脱敏后的 CLI 原始诊断原文查看与复制。
   - 批量刷新采用 2 并发错峰排队 + 流式进度条，可随时中止，并汇总掉订阅 / 异常 / 恢复变动。
   - **可选自动刷新（默认关闭）**：可在设置中按需开启 `smart` 低风控智能刷新（已过恢复时间的闲置号本地零请求归位 + 切号后仅后台轻刷刚切走的旧号一次）或 `interval` 定时轻刷（可分别为当前号与其他号设分钟间隔，填 `0` 禁用对应类别，每轮除当前号外最多刷新 2 个最久未刷的其他账号，仅跑 `agy usage --json` 并跳过异常号）。关闭总开关时不执行任何后台刷新。
   - **绝不拿 OAuth Token 直调 Google 内部接口。**
 - **原子化安全切号与启动**：
-  - 仅读写系统凭据项（macOS 钥匙串 `service="gemini", account="antigravity"`、Windows 凭据管理器通用凭据 `gemini:antigravity`、Linux 回退文件），切前写入 `0600` 备份、写后读回校验、失败自动回滚；不修改设备指纹，也不碰旧版 `state.vscdb`。
+  - 仅读写系统凭据项（macOS 钥匙串 `service="gemini", account="antigravity"`、Windows 凭据管理器通用凭据 `gemini:antigravity`、Linux 回退文件），切前写入 `0600` 备份、写后读回校验、失败自动回滚，并具备服务端单飞切号互斥锁防并发写凭据；不修改设备指纹，也不碰旧版 `state.vscdb`。
   - 切号前检测运行中的 `agy` 进程；macOS 与 Windows 均支持自动启动或优雅重启 Antigravity 桌面端（当前生效账号也可直接点击启动/重启），并支持在设置中配置受控的桌面端启动参数（如 `--remote-debugging-port=0`，不经 shell 直接传入）。
 - **灵活添加、迁移与导出**：
-  - **官方 Google 登录**：弹窗内自动启动隔离 `agy acp --login`，不覆盖当前桌面端登录。
+  - **官方 Google 登录**：弹窗内自动启动隔离 `agy acp --login`（支持默认或无痕窗口打开），授权完成后即时落盘并在后台异步刷新额度与档位，不覆盖当前桌面端登录。
   - **粘贴 Token / JSON**：支持通用数组 JSON 或逐行 `refresh_token` / `邮箱 refresh_token`。
-  - **勾选式只读迁移**：用户主动勾选来源后，才只读扫描本机已有的 Antigravity-Manager、cockpit-tools 分组或 Magpie `agy-cli` 登录，不修改原软件文件。
-  - **通用导出**：一键复制全平台通用的 `[{ "email": "...", "refresh_token": "1//..." }]` JSON，同时支持隐私打码、切换历史与回收站。
+  - **勾选式只读迁移**：用户主动勾选来源后，才只读扫描本机已有的 Antigravity-Manager、cockpit-tools 分组或 Magpie `agy-cli` 登录，自动跳过回收站内已删除账号，绝不修改原软件文件。
+  - **通用导出与回收站**：一键复制全平台通用的 `[{ "email": "...", "refresh_token": "1//..." }]` JSON，同时支持隐私打码、切换历史，以及支持搜索、全部恢复与一键清空的回收站。
 
 ## 安装与前置要求
 
@@ -55,7 +56,7 @@ magpie plugin add magpie-agy-switcher
 ## 安全与本机读写边界
 
 - **本地服务**：零第三方依赖，仅监听 `127.0.0.1:37429`（可通过插件 `port` 选项更改）；严格校验 `Host` 与 `Origin` 防 DNS 重绑定；`/`、`/index.html` 与静态资源**绝不返回 `Access-Control-Allow-Origin`**，且首页仅允许无 `Origin` 的浏览器文档导航访问；每次启动生成随机口令注入页面，所有 `/api/*` 请求必须携带 `X-Agy-Switcher-Key`（`timingSafeEqual` 校验）。
-- **外部链接与命令安全**：`/api/open-url` 仅放行 `https://` 的 Google 官方域名链接（`google.com`、`*.google.com`、`antigravity.google`、`*.google`），不经过 shell 直接拉起系统默认浏览器（macOS `open`、Windows `rundll32 url.dll,FileProtocolHandler`、Linux `xdg-open`）；设置中的 `agyPath` 严格校验为名为 `agy` / `agy.exe` 的可执行文件绝对路径；`desktopLaunchArgs` 过滤已知的 Electron/Chromium/Node 任意命令执行类参数后以参数数组形式直接传给桌面端（macOS `open -a Antigravity --args ...` / Windows 直接拉起 `Antigravity.exe`）。
+- **外部链接与命令安全**：`/api/open-url` 仅放行 `https://` 的 Google 官方域名链接（`google.com`、`*.google.com`、`antigravity.google`、`*.google`），不经过 shell 直接拉起系统默认浏览器或已安装的 Chrome / Edge / Brave / Firefox 无痕窗口（macOS `open`、Windows `rundll32` / 浏览器可执行文件、Linux `xdg-open` / 浏览器可执行文件）；设置中的 `agyPath` 严格校验为名为 `agy` / `agy.exe` 的可执行文件绝对路径；`desktopLaunchArgs` 过滤已知的 Electron/Chromium/Node 任意命令执行类参数后以参数数组形式直接传给桌面端（macOS `open -a Antigravity --args ...` / Windows 直接拉起 `Antigravity.exe`）。
 - **本机写入范围**：
   - 插件数据目录（默认 `<magpie-config-dir>/agy-switcher/`，权限 `0700`，JSON 文件 `0600`）：保存账号库、分组、回收站、历史记录、设置、切前凭据备份及隔离 `homes/`。
   - 仅在用户主动点击「切换」时写入系统凭据项（macOS 钥匙串 `service="gemini", account="antigravity"`、Windows 凭据管理器 `gemini:antigravity`、Linux `~/.gemini/antigravity-cli/antigravity-oauth-token`）。
@@ -93,9 +94,9 @@ npm start
 ### Key Highlights
 
 - **Not a model provider or reverse proxy**: Unlike read-only quota monitors (`magpie-agy-usage`) or ACP providers (`@magpie-community/opencode-agy-cli-auth`), AGY Switcher focuses on multi-account organization, drag-sortable groups, on-demand official `agy` CLI quota/tier checks, and atomic Keychain switching.
-- **Official CLI only**: Uses isolated virtual `HOME` directories to run official `agy usage --json`, `agy acp` handshake (no chat prompts), and `agy acp --login`. Never sends OAuth tokens directly to internal Google endpoints. Background auto-refresh is **off by default**; when opted in via Settings, supports `smart` mode (local reset projection + one-shot light refresh of the previous account after switching) or `interval` mode (separate minute intervals for active vs. other accounts, capped at 2 non-active accounts per tick with jitter, `agy usage --json` only, skipping abnormal accounts).
-- **Safe switching & launch (macOS, Windows, and Linux)**: Updates only the `go-keyring` entry (`service="gemini", account="antigravity"` in macOS Keychain, generic credential `gemini:antigravity` in Windows Credential Manager via hidden PowerShell `CredReadW`/`CredWriteW` over stdin with automatic 2560-byte payload fitting, or `~/.gemini/antigravity-cli/antigravity-oauth-token` on Linux) with `0600` pre-switch backup, read-back verification, automatic rollback on mismatch, and optional launch or graceful restart of Antigravity Desktop on macOS and Windows (including optional validated `desktopLaunchArgs` passed directly with no shell).
-- **Local service security**: Zero runtime dependencies, bound strictly to `127.0.0.1:37429` (configurable via the `port` plugin option), protected by `Host`/`Origin` validation and a per-start random `X-Agy-Switcher-Key` header. `/` and static assets never emit `Access-Control-Allow-Origin` and reject cross-origin `Origin` fetches; `/api/open-url` invokes OS URL launchers directly without a shell (`open` / `rundll32 url.dll,FileProtocolHandler` / `xdg-open`); `agyPath` only accepts absolute paths to an `agy` / `agy.exe` executable; `desktopLaunchArgs` blocks known Electron/Chromium/Node command-execution flags.
+- **Official CLI only**: Uses isolated virtual `HOME` directories to run official `agy usage --json`, `agy acp` handshake (no chat prompts), and non-blocking `agy acp --login` (saves immediately and refreshes quota/tier in the background). Automatically rotates per-account CLI logs and exposes safe one-click cache cleanup in Settings (preserving tokens). Automatically refreshes short-lived Google verification URLs on click (and auto-recovers verified accounts), supports optional incognito browser launch (Chrome/Edge/Brave/Firefox), and displays redacted raw CLI diagnostics in account details. Never sends OAuth tokens directly to internal Google endpoints. Background auto-refresh is **off by default**; when opted in via Settings, supports `smart` mode or `interval` mode.
+- **Safe switching, mutex & recycle bin (macOS, Windows, and Linux)**: Updates only the `go-keyring` entry (`service="gemini", account="antigravity"` in macOS Keychain, generic credential `gemini:antigravity` in Windows Credential Manager via hidden PowerShell `CredReadW`/`CredWriteW` over stdin with automatic 2560-byte payload fitting, or `~/.gemini/antigravity-cli/antigravity-oauth-token` on Linux) with a server-side switch mutex, `0600` pre-switch backup, read-back verification, automatic rollback on mismatch, and optional launch or graceful restart of Antigravity Desktop on macOS and Windows (including optional validated `desktopLaunchArgs` passed directly with no shell). Local migration skips accounts currently in the recycle bin, and the recycle bin supports search, restore-all, and empty-bin.
+- **Local service security**: Zero runtime dependencies, bound strictly to `127.0.0.1:37429` (configurable via the `port` plugin option), protected by `Host`/`Origin` validation and a per-start random `X-Agy-Switcher-Key` header. `/` and static assets never emit `Access-Control-Allow-Origin` and reject cross-origin `Origin` fetches; `/api/open-url` invokes OS default or incognito browser launchers directly without a shell; `agyPath` only accepts absolute paths to an `agy` / `agy.exe` executable; `desktopLaunchArgs` blocks known Electron/Chromium/Node command-execution flags.
 
 ```sh
 magpie plugin add magpie-agy-switcher

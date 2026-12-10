@@ -65,6 +65,11 @@
     privacyMask: false,
     selected: new Set(),
     refreshingIds: new Set(),
+    verifyingIds: new Set(),
+    usedVerifyUrls: new Set(),
+    copiedVerifyAt: new Map(),
+    detailAccountId: "",
+    recycleSearch: "",
     switchingId: "",
     patrol: null,
     refreshDraft: { fromSelected: false, scope: "all", skipAbnormal: false, mode: prefStore.get("agysw.refreshMode") === "always" ? "always" : "smart" },
@@ -108,6 +113,14 @@
     if (Number.isNaN(d.getTime())) return "未记录";
     const p = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function fmtBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
   function isLocalResetProjectionEnabled() {
@@ -192,9 +205,15 @@
     return "unknown";
   }
 
+  let lastLiveMsg = "";
   function toast(msg, kind = "info") {
     const live = $("#live-status");
-    if (live) live.textContent = msg;
+    if (live) {
+      let announce = String(msg || "");
+      if (announce && announce === lastLiveMsg) announce += "\u00A0";
+      lastLiveMsg = announce;
+      live.textContent = announce;
+    }
     const host = $("#toast-host");
     const el = document.createElement("div");
     el.className = `toast ${kind}`;
@@ -227,32 +246,206 @@
       await navigator.clipboard.writeText(val);
       return true;
     } catch {
+      const prevFocus = document.activeElement;
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
       try {
-        const ta = document.createElement("textarea");
-        ta.value = val;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        const ok = document.execCommand("copy");
-        ta.remove();
-        return ok;
+        return document.execCommand("copy");
       } catch {
         return false;
+      } finally {
+        ta.remove();
+        if (prevFocus && typeof prevFocus.focus === "function") {
+          try { prevFocus.focus({ preventScroll: true }); } catch {}
+        }
       }
     }
   }
 
-  async function openExternalUrl(url) {
+  async function openExternalUrl(url, { incognito, successMsg = "已在系统默认浏览器打开链接", incognitoMsg = "" } = {}) {
     const href = String(url || "").trim();
-    if (!href) return;
+    if (!href) return false;
     try {
-      await api("api/open-url", { method: "POST", body: { url: href } });
-      toast("已在系统默认浏览器打开链接", "ok");
+      const payload = { url: href };
+      if (typeof incognito === "boolean") payload.incognito = incognito;
+      const res = await api("api/open-url", { method: "POST", body: payload });
+      if (res?.incognitoUsed) {
+        toast(incognitoMsg || `已在 ${res.browser || "无痕"} 无痕窗口打开链接`, "ok");
+      } else if (res?.requestedIncognito) {
+        toast("未检测到支持的无痕浏览器（Chrome/Edge/Brave/Firefox），已用默认浏览器打开", "warn");
+      } else {
+        toast(successMsg, "ok");
+      }
+      return true;
     } catch (err) {
       const copied = await copyText(href);
       toast(copied ? `拉起浏览器失败，已自动复制链接（${err.message}）` : `打开失败: ${err.message}`, "err");
+      return false;
+    }
+  }
+
+  const VERIFY_OPEN_FRESH_MS = 30_000;
+  const VERIFY_COPY_FRESH_MS = 90_000;
+  const VERIFY_URL_STALE_HINT_MS = 120_000;
+  const VERIFY_OPENED_HINT_MS = 10 * 60_000;
+  const VERIFY_COPY_REUSE_COOLDOWN_MS = 5_000;
+
+  function getVerifyUrlTimestamp(acc) {
+    const raw = acc?.quota?.verifyUrlAt || acc?.quota?.refreshedAt || "";
+    const ts = raw ? Date.parse(raw) : NaN;
+    return Number.isFinite(ts) ? ts : 0;
+  }
+
+  function isVerifyUrlFresh(acc, maxAgeMs = VERIFY_COPY_FRESH_MS, { checkCopied = false, rejectCopied = false } = {}) {
+    const q = acc?.quota;
+    if (!q || q.status !== "verification" || !q.verifyUrl) return false;
+    if (ui.usedVerifyUrls.has(q.verifyUrl)) return false;
+    const ts = getVerifyUrlTimestamp(acc);
+    if (!ts) return false;
+    const age = Date.now() - ts;
+    if (age < 0 || age >= maxAgeMs) return false;
+    const copiedAt = ui.copiedVerifyAt.get(q.verifyUrl) || 0;
+    if (rejectCopied && copiedAt) return false;
+    if (checkCopied && copiedAt && Date.now() - copiedAt >= VERIFY_COPY_REUSE_COOLDOWN_MS) return false;
+    return true;
+  }
+
+  function getVerifyLinkState(acc) {
+    if (!acc) return "missing";
+    if (ui.verifyingIds.has(acc.id)) return "busy";
+    const q = acc.quota || {};
+    if (!q.verifyUrl) return "missing";
+    const ts = getVerifyUrlTimestamp(acc);
+    const age = ts ? Date.now() - ts : Infinity;
+    if (ui.usedVerifyUrls.has(q.verifyUrl)) {
+      return age >= 0 && age < VERIFY_OPENED_HINT_MS ? "opened" : "expired";
+    }
+    if (age >= 0 && age < VERIFY_URL_STALE_HINT_MS) return "fresh";
+    return "expired";
+  }
+
+  function refreshOpenDetailIfMatching(id) {
+    const dlg = $("#dialog-detail");
+    if (dlg?.open && ui.detailAccountId === id) {
+      renderDetailDialogBody(id);
+    }
+  }
+
+  function syncPatrolReportVerifyState(id, { busy = false, recovered = false } = {}) {
+    const dlg = $("#dialog-patrol-report");
+    if (!dlg?.open) return;
+    const body = $("#patrol-report-body");
+    if (!body) return;
+    for (const btn of $$("[data-verify-open], [data-verify-copy]", body)) {
+      const targetId = btn.dataset.verifyOpen || btn.dataset.verifyCopy;
+      if (targetId !== id) continue;
+      if (recovered) {
+        const item = btn.closest(".patrol-item");
+        if (item) {
+          const ops = $(".patrol-item-ops", item);
+          const desc = $(".patrol-item-desc", item);
+          if (desc) desc.textContent = "已通过验证，配额已自动刷新";
+          if (ops) ops.innerHTML = `<span class="tier-tag pro">已恢复</span>`;
+        }
+        return;
+      }
+      if (busy) {
+        btn.setAttribute("aria-busy", "true");
+        btn.setAttribute("aria-disabled", "true");
+        if (btn.hasAttribute("data-verify-open")) btn.textContent = "获取中…";
+      } else {
+        btn.removeAttribute("aria-busy");
+        btn.removeAttribute("aria-disabled");
+        if (btn.hasAttribute("data-verify-open")) btn.textContent = "验证";
+      }
+    }
+  }
+
+  async function handleAccountVerifyAction(id, mode = "open", { incognito } = {}) {
+    if (!id) return;
+    if (ui.verifyingIds.has(id) || ui.refreshingIds.has(id)) return;
+    const acc = (ui.state?.accounts || []).find((a) => a.id === id);
+    if (!acc) return;
+
+    // 1. 「复制」且链接仍在新鲜期内且未被消耗：在同步用户手势内直接复制，避免 WebView 拦截异步剪贴板
+    if (mode === "copy" && isVerifyUrlFresh(acc, VERIFY_COPY_FRESH_MS, { checkCopied: true })) {
+      const url = acc.quota.verifyUrl;
+      const ok = await copyText(url);
+      if (ok) {
+        ui.copiedVerifyAt.set(url, Date.now());
+        toast("已复制最新验证链接（建议粘贴到无痕窗口登录该账号打开）", "ok");
+      } else {
+        toast("复制失败，请稍后重试", "err");
+      }
+      return;
+    }
+
+    // 2. 「验证」且链接刚在 30 秒内获取且未打开/复制过：直接打开，避免重复请求
+    if (mode === "open" && isVerifyUrlFresh(acc, VERIFY_OPEN_FRESH_MS, { rejectCopied: true })) {
+      const url = acc.quota.verifyUrl;
+      ui.usedVerifyUrls.add(url);
+      renderAccounts();
+      refreshOpenDetailIfMatching(id);
+      await openExternalUrl(url, {
+        incognito,
+        successMsg: "已在系统默认浏览器打开最新验证链接",
+      });
+      return;
+    }
+
+    // 3. 链接过期 / 缺失 / 已打开过 / 主动点击换新：先通过轻量官方 agy 重取最新验证链接（若已过验证则自动恢复）
+    ui.verifyingIds.add(id);
+    renderAccounts();
+    refreshOpenDetailIfMatching(id);
+    syncPatrolReportVerifyState(id, { busy: true });
+    let recovered = false;
+    try {
+      const res = await api("api/accounts/verify-link", {
+        method: "POST",
+        body: { id, force: true },
+      });
+      if (typeof res.stateVersion === "number") ui.stateVersion = res.stateVersion;
+      if (res.account) applyPatchedAccount(res.account);
+      if (res.recovered) {
+        recovered = true;
+        toast("该账号已通过验证，配额已自动刷新", "ok");
+        return;
+      }
+      if (res.ok && res.verifyUrl) {
+        const freshUrl = res.verifyUrl;
+        ui.usedVerifyUrls.delete(freshUrl);
+        ui.copiedVerifyAt.delete(freshUrl);
+        if (mode === "open") {
+          ui.usedVerifyUrls.add(freshUrl);
+          await openExternalUrl(freshUrl, {
+            incognito,
+            successMsg: "已获取最新验证链接并在系统浏览器打开",
+          });
+        } else if (mode === "copy") {
+          const ok = await copyText(freshUrl);
+          if (ok) {
+            ui.copiedVerifyAt.set(freshUrl, Date.now());
+            toast("已获取并复制最新验证链接（建议粘贴到无痕窗口登录该账号打开）", "ok");
+          } else {
+            toast("已更新最新验证链接，请再点一次「复制」", "warn");
+          }
+        } else {
+          toast("已获取最新验证链接，请尽快点击验证或复制", "ok");
+        }
+        return;
+      }
+      toast(res.error || "获取验证链接失败，请检查网络或重新登录", "err");
+    } catch (err) {
+      toast(`获取验证链接失败: ${err.message}`, "err");
+    } finally {
+      ui.verifyingIds.delete(id);
+      renderAll();
+      refreshOpenDetailIfMatching(id);
+      syncPatrolReportVerifyState(id, { busy: false, recovered });
     }
   }
 
@@ -766,6 +959,20 @@
         const groupName = acc.groupId ? groupMap.get(acc.groupId) : "";
         const subText = groupName || `刷新 ${fmtShortTime(q.refreshedAt)}`;
         const isSw = ui.switchingId === acc.id;
+        const isVer = q.status === "verification";
+        const isVerBusy = ui.verifyingIds.has(acc.id);
+        const verState = isVer ? getVerifyLinkState(acc) : "";
+        const listVerLabel =
+          verState === "busy" ? "获取中…" :
+          verState === "opened" ? "已打开验证" :
+          "需验证";
+        const subHtml = isVer
+          ? `<div class="list-sub list-sub-verify">
+               <span class="list-sub-err">${listVerLabel}</span>
+               <button type="button" class="err-link" data-verify-open="${esc(acc.id)}" aria-label="验证 ${esc(acc.email)}" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>${isVerBusy ? "获取中…" : "验证"}</button>
+               <button type="button" class="err-link" data-verify-copy="${esc(acc.id)}" aria-label="复制 ${esc(acc.email)} 验证链接" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>复制</button>
+             </div>`
+          : `<div class="list-sub">${esc(subText)}</div>`;
         return `
           <div class="list-row ${acc.active ? "is-active" : ""} ${isSel ? "is-selected" : ""} ${errStatus ? "is-error" : ""}">
             <input type="checkbox" class="card-check" data-select="${esc(acc.id)}" ${checked} aria-label="选择 ${esc(acc.email)}">
@@ -774,7 +981,7 @@
                 ${acc.active ? `<span class="active-dot" aria-hidden="true"></span>` : ""}
                 <div class="card-email" title="${esc(acc.email)}">${esc(maskEmail(acc.email))}</div>
               </div>
-              <div class="list-sub">${esc(subText)}</div>
+              ${subHtml}
             </div>
             <div><span class="tier-tag ${tierCls(acc.tier)}">${tierLabel(acc.tier)}</span></div>
             ${renderListQuota(acc, q.gemini5h, hasRef)}
@@ -814,6 +1021,21 @@
       const isSw = ui.switchingId === acc.id;
 
       const hasExtraMeta = creditsVal > 0;
+      const isVer = q.status === "verification";
+      const isVerBusy = ui.verifyingIds.has(acc.id);
+      const verState = isVer ? getVerifyLinkState(acc) : "";
+      const errMsgText = isVer
+        ? (verState === "busy" ? "正在获取最新验证链接…" :
+           verState === "opened" ? "已打开验证，完成后点刷新" :
+           (q.error || "需要完成 Google 账号验证"))
+        : (q.error || "");
+      const errMsgTitle = isVer
+        ? "Google 验证链接有时效性；过期后点击「验证」或「复制」会自动重新获取最新链接"
+        : (q.error || "");
+
+      const openVerifyTitle = ui.state?.settings?.openUrlIncognito
+        ? "自动获取最新验证链接并优先在无痕窗口打开"
+        : "自动获取最新验证链接并在系统默认浏览器打开";
 
       return `
         <article class="card ${acc.active ? "is-active" : ""} ${isSel ? "is-selected" : ""} ${errStatus ? "is-error" : ""}">
@@ -840,15 +1062,20 @@
             ${renderQuotaRow(acc, "Claude", "周", q.claudeWeekly, hasRef)}
           </div>
 
-          ${errStatus && q.error ? `
+          ${errStatus && (q.error || isVer) ? `
             <div class="quota-error">
-              <span class="quota-error-msg" title="${esc(q.error)}">${esc(q.error)}</span>
-              ${q.verifyUrl ? `
+              <span class="quota-error-msg" title="${esc(errMsgTitle)}">${esc(errMsgText)}</span>
+              ${isVer ? `
+                <span class="quota-error-ops">
+                  <button type="button" class="err-link" data-verify-open="${esc(acc.id)}" aria-label="验证 ${esc(acc.email)}" title="${esc(openVerifyTitle)}" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>${isVerBusy ? "获取中…" : "验证"}</button>
+                  <button type="button" class="err-link" data-verify-copy="${esc(acc.id)}" aria-label="复制 ${esc(acc.email)} 验证链接" title="复制最新验证链接（过期自动重取，建议粘贴到无痕窗口打开）" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>复制</button>
+                </span>
+              ` : (q.verifyUrl ? `
                 <span class="quota-error-ops">
                   <button type="button" class="err-link" data-open-url="${esc(q.verifyUrl)}" title="在系统默认浏览器中打开 Google 验证页">验证</button>
                   <button type="button" class="err-link" data-copy-url="${esc(q.verifyUrl)}" title="复制验证链接（方便粘贴到指定浏览器或无痕窗口）">复制</button>
                 </span>
-              ` : ""}
+              ` : "")}
             </div>
           ` : ""}
 
@@ -879,12 +1106,12 @@
   async function syncSnapshotFromServer({ skipNoopRender = false } = {}) {
     if (!ui.state?.settings?.autoRefreshEnabled) return;
     if (document.visibilityState !== "visible") return;
-    if (pointerPressedInPage || ui.patrol || ui.switchingId || document.body.classList.contains("is-reordering")) return;
+    if (pointerPressedInPage || ui.patrol || ui.switchingId || ui.verifyingIds.size > 0 || document.body.classList.contains("is-reordering")) return;
     try {
       const qs = ui.stateVersion > 0 ? `?since=${encodeURIComponent(ui.stateVersion)}` : "";
       const snap = await api(`api/accounts/snapshot${qs}`);
       if (snap?.version) ui.stateVersion = snap.version;
-      if (pointerPressedInPage || ui.patrol || ui.switchingId || document.body.classList.contains("is-reordering")) return;
+      if (pointerPressedInPage || ui.patrol || ui.switchingId || ui.verifyingIds.size > 0 || document.body.classList.contains("is-reordering")) return;
       if (snap?.changed && Array.isArray(snap.accounts) && ui.state) {
         ui.state.accounts = snap.accounts;
         if (typeof snap.activeEmail === "string") ui.state.activeEmail = snap.activeEmail;
@@ -1075,10 +1302,13 @@
               </div>
               <div class="patrol-item-ops">
                 <span class="tier-tag err">${esc(statusTagText(x.status))}</span>
-                ${x.verifyUrl ? `
+                ${x.status === "verification" ? `
+                  <button type="button" class="mini-btn" data-verify-open="${esc(x.id)}" aria-label="验证 ${esc(x.email)}">验证</button>
+                  <button type="button" class="mini-btn" data-verify-copy="${esc(x.id)}" aria-label="复制 ${esc(x.email)} 验证链接">复制</button>
+                ` : (x.verifyUrl ? `
                   <button type="button" class="mini-btn" data-open-url="${esc(x.verifyUrl)}">验证</button>
                   <button type="button" class="mini-btn" data-copy-url="${esc(x.verifyUrl)}">复制</button>
-                ` : ""}
+                ` : "")}
               </div>
             </div>
           `).join("")}
@@ -1306,23 +1536,44 @@
     const id = ids[0];
     const prevAcc = (ui.state?.accounts || []).find((a) => a.id === id);
     const prevTier = prevAcc?.tier || "UNKNOWN";
+    const prevStatus = prevAcc?.quota?.status || "";
     ui.refreshingIds.add(id);
     renderAccounts();
-    if (!silentStartToast) toast("正在通过官方 agy 刷新额度与档位…");
+    if (!silentStartToast) {
+      toast(prevStatus === "verification" ? "正在复查验证状态并刷新验证链接…" : "正在通过官方 agy 刷新额度与档位…");
+    }
     try {
       const res = await api("api/accounts/refresh", {
         method: "POST",
         body: { ids: [id], tierMode: "always", checkCredits: true },
       });
       ui.state = res.state;
+      if (typeof res.state?.stateVersion === "number") ui.stateVersion = res.state.stateVersion;
       const item = res.results?.[0];
       if (item?.ok) {
         const nextTier = item.nextTier || prevTier;
         const tierChanged = prevTier !== "UNKNOWN" && nextTier !== "UNKNOWN" && nextTier !== prevTier;
-        toast(
-          tierChanged ? `刷新完成：档位变化 ${tierLabel(prevTier)} → ${tierLabel(nextTier)}` : "刷新完成",
-          tierChanged && tierRank(nextTier) < tierRank(prevTier) ? "warn" : "ok"
-        );
+        if (prevStatus === "verification") {
+          toast("验证已通过，额度已刷新", "ok");
+        } else {
+          toast(
+            tierChanged ? `刷新完成：档位变化 ${tierLabel(prevTier)} → ${tierLabel(nextTier)}` : "刷新完成",
+            tierChanged && tierRank(nextTier) < tierRank(prevTier) ? "warn" : "ok"
+          );
+        }
+      } else if (item?.nextStatus === "verification") {
+        if (item.verifyUrl) {
+          ui.usedVerifyUrls.delete(item.verifyUrl);
+          ui.copiedVerifyAt.delete(item.verifyUrl);
+          toast(
+            prevStatus === "verification"
+              ? "仍需完成 Google 验证，已刷新最新验证链接（请尽快点击验证或复制）"
+              : "需要完成 Google 账号验证，已获取验证链接",
+            "warn"
+          );
+        } else {
+          toast("需要完成 Google 账号验证，请点击「验证」获取链接", "warn");
+        }
       } else {
         toast(`刷新失败：${item?.error || "请检查 agy 或网络"}`, "err");
       }
@@ -1331,6 +1582,7 @@
     } finally {
       ui.refreshingIds.delete(id);
       renderAll();
+      refreshOpenDetailIfMatching(id);
     }
   }
 
@@ -1448,6 +1700,7 @@
       const parts = [];
       if (res.imported) parts.push(`新增 ${res.imported} 个账号`);
       if (res.updated) parts.push(`更新 ${res.updated} 个账号`);
+      if (res.skippedDeleted) parts.push(`跳过 ${res.skippedDeleted} 个回收站账号`);
       if (res.groupsImported) parts.push(`导入 ${res.groupsImported} 个分组`);
       if (res.groupsAssigned) parts.push(`归组 ${res.groupsAssigned} 个账号`);
       const needIds = Array.isArray(res.needRefreshIds) ? res.needRefreshIds : [];
@@ -1526,6 +1779,7 @@
     const myGen = ++loginReqGen;
     const urlInp = $("#login-url");
     const openBtn = $("#btn-open-login-url");
+    const incBtn = $("#btn-open-login-incognito");
     const copyBtn = $("#btn-copy-login-url");
     const retryBtn = $("#btn-retry-login");
     const finishBtn = $("#btn-finish-login");
@@ -1533,6 +1787,7 @@
     urlInp.value = "";
     urlInp.placeholder = "正在获取官方登录链接…";
     openBtn.disabled = true;
+    if (incBtn) incBtn.disabled = true;
     copyBtn.disabled = true;
     finishBtn.disabled = true;
     retryBtn.hidden = true;
@@ -1546,6 +1801,7 @@
       ui.loginSession = res;
       urlInp.value = res.url;
       openBtn.disabled = false;
+      if (incBtn) incBtn.disabled = false;
       copyBtn.disabled = false;
       finishBtn.disabled = false;
     } catch (err) {
@@ -1645,10 +1901,20 @@
     openModal($("#dialog-edit"));
   }
 
-  function openDetailDialog(id) {
+  function renderDetailDialogBody(id) {
     const acc = (ui.state?.accounts || []).find((a) => a.id === id);
-    if (!acc) return;
+    if (!acc) return false;
     const q = acc.quota || {};
+    const isVer = q.status === "verification";
+    const isVerBusy = ui.verifyingIds.has(acc.id);
+    const verState = isVer ? getVerifyLinkState(acc) : "";
+    const verTimeIso = q.verifyUrlAt || q.refreshedAt || "";
+    const verMetaText =
+      verState === "busy" ? "正在向 Google 获取最新验证链接…" :
+      verState === "opened" ? "已在浏览器打开验证链接；完成后点「刷新」即可恢复，若失效可点「换新链接」" :
+      verState === "missing" ? "点击打开或复制时将自动向 Google 获取最新验证链接" :
+      verState === "fresh" ? `链接获取于 ${fmtDateTime(verTimeIso)}（请尽快完成验证）` :
+      `上次获取于 ${fmtDateTime(verTimeIso)}（点击验证或复制时将自动获取最新链接）`;
     const groupName = (ui.state?.groups || []).find((g) => g.id === acc.groupId)?.name || "未分组";
     const fmtBucketDetail = (b) => {
       const { pct, rawPct, estimated, resetTime } = resolveBucketState(acc, b);
@@ -1674,13 +1940,36 @@
         <dt>上次切号</dt><dd>${fmtDateTime(acc.lastSwitchedAt)}</dd>
         <dt>可用 AI 积分</dt><dd>${typeof q.credits === "number" ? q.credits : "未查询"}</dd>
         ${q.error ? `<dt>最近诊断</dt><dd style="color:var(--danger)">${esc(q.error)}</dd>` : ""}
-        ${q.verifyUrl ? `
+        ${q.rawError ? `
+          <dt>CLI 原文</dt>
+          <dd>
+            <details class="raw-diag">
+              <summary>查看脱敏原始输出</summary>
+              <div class="raw-diag-body">
+                <pre class="raw-diag-pre">${esc(q.rawError)}</pre>
+                <div class="raw-diag-ops">
+                  <button type="button" class="mini-btn" id="detail-copy-raw-btn">复制诊断原文</button>
+                </div>
+              </div>
+            </details>
+          </dd>
+        ` : ""}
+        ${isVer ? `
+          <dt>验证链接</dt>
+          <dd class="detail-url-ops">
+            <button type="button" class="mini-btn" data-verify-open-normal="${esc(acc.id)}" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>${isVerBusy ? "获取中…" : "打开验证"}</button>
+            <button type="button" class="mini-btn" data-verify-open-incognito="${esc(acc.id)}" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>无痕验证</button>
+            <button type="button" class="mini-btn" data-verify-copy="${esc(acc.id)}" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>复制链接</button>
+            <button type="button" class="mini-btn" data-verify-refresh="${esc(acc.id)}" ${isVerBusy ? 'aria-busy="true" aria-disabled="true"' : ""}>换新链接</button>
+            <span class="detail-url-meta">${esc(verMetaText)}</span>
+          </dd>
+        ` : (q.verifyUrl ? `
           <dt>验证链接</dt>
           <dd class="detail-url-ops">
             <button type="button" class="mini-btn" data-open-url="${esc(q.verifyUrl)}">打开验证</button>
             <button type="button" class="mini-btn" data-copy-url="${esc(q.verifyUrl)}">复制链接</button>
           </dd>
-        ` : ""}
+        ` : "")}
       </dl>
       <div class="modal-actions">
         <button type="button" class="btn secondary" data-close>关闭</button>
@@ -1688,8 +1977,21 @@
         <button type="button" class="btn primary" id="detail-refresh-btn">刷新</button>
       </div>
     `;
+    const copyRawBtn = $("#detail-copy-raw-btn");
+    if (copyRawBtn) {
+      copyRawBtn.onclick = async () => {
+        const ok = await copyText(q.rawError || "");
+        toast(ok ? "已复制脱敏诊断原文" : "复制失败，请手动选中复制", ok ? "ok" : "err");
+      };
+    }
     $("#detail-share-btn").onclick = () => { $("#dialog-detail").close(); openExportDialog([id]); };
     $("#detail-refresh-btn").onclick = () => { $("#dialog-detail").close(); doRefreshIds([id]); };
+    return true;
+  }
+
+  function openDetailDialog(id) {
+    ui.detailAccountId = id;
+    if (!renderDetailDialogBody(id)) return;
     openModal($("#dialog-detail"));
   }
 
@@ -1750,12 +2052,29 @@
 
   function renderRecycleModal() {
     const bin = ui.state?.recycleBin || [];
+    const toolbar = $("#recycle-toolbar");
     const list = $("#recycle-list");
+    if (toolbar) toolbar.hidden = bin.length === 0;
     if (!bin.length) {
       list.innerHTML = `<p class="hint">回收站为空。</p>`;
       return;
     }
-    list.innerHTML = bin.map((a) => `
+    const kw = ui.recycleSearch.trim().toLowerCase();
+    const filtered = kw
+      ? bin.filter((a) =>
+          String(a.email || "").toLowerCase().includes(kw) ||
+          tierLabel(a.tier).toLowerCase().includes(kw)
+        )
+      : bin;
+    const restoreAllBtn = $("#btn-bin-restore-all");
+    const purgeAllBtn = $("#btn-bin-purge-all");
+    if (restoreAllBtn) restoreAllBtn.textContent = `全部恢复 (${bin.length})`;
+    if (purgeAllBtn) purgeAllBtn.textContent = "清空回收站";
+    if (!filtered.length) {
+      list.innerHTML = `<p class="hint">未找到匹配的已删账号。</p>`;
+      return;
+    }
+    list.innerHTML = filtered.map((a) => `
       <div class="manage-row">
         <div class="manage-row-info">
           <strong>${esc(maskEmail(a.email))} <span class="tier-tag ${tierCls(a.tier)}">${tierLabel(a.tier)}</span></strong>
@@ -1771,6 +2090,9 @@
   }
 
   function openRecycleDialog() {
+    ui.recycleSearch = "";
+    const inp = $("#recycle-search");
+    if (inp) inp.value = "";
     renderRecycleModal();
     openModal($("#dialog-recycle"));
   }
@@ -1970,11 +2292,46 @@
     return { ok: true, activeMin, otherMin };
   }
 
+  function renderCacheStats(stats) {
+    const summaryEl = $("#set-cache-summary");
+    const clearBtn = $("#btn-clear-cache");
+    if (!summaryEl || !clearBtn) return;
+    if (!stats) {
+      summaryEl.textContent = "统计失败，可稍后重试";
+      clearBtn.disabled = false;
+      return;
+    }
+    const cacheBytes = Number(stats.cacheBytes) || 0;
+    const orphanCount = Number(stats.orphanCount) || 0;
+    const parts = [];
+    if (stats.logBytes > 0) parts.push(`日志 ${fmtBytes(stats.logBytes)}`);
+    if (stats.builtinBytes > 0) parts.push(`内置副本 ${fmtBytes(stats.builtinBytes)}`);
+    if (orphanCount > 0) parts.push(`孤立目录 ${orphanCount} 个`);
+    summaryEl.textContent = cacheBytes > 0 || orphanCount > 0
+      ? `可清理 ${fmtBytes(cacheBytes)}${parts.length ? `（${parts.join(" · ")}）` : ""}，不影响账号与凭据`
+      : `当前共 ${stats.homeCount || 0} 个隔离目录，暂无可清理缓存`;
+    clearBtn.disabled = cacheBytes <= 0 && orphanCount <= 0;
+  }
+
+  async function loadCacheStats() {
+    const summaryEl = $("#set-cache-summary");
+    const clearBtn = $("#btn-clear-cache");
+    if (summaryEl) summaryEl.textContent = "正在统计隔离目录缓存…";
+    if (clearBtn) clearBtn.disabled = true;
+    try {
+      const stats = await api("api/cache/stats");
+      renderCacheStats(stats);
+    } catch {
+      renderCacheStats(null);
+    }
+  }
+
   function openSettingsDialog() {
     const s = ui.state?.settings || {};
     $("#set-launch-args").value = s.desktopLaunchArgs || "";
     $("#set-launch-args").removeAttribute("aria-invalid");
     $("#set-auto-refresh").checked = Boolean(s.autoRefreshEnabled);
+    $("#set-open-incognito").checked = Boolean(s.openUrlIncognito);
     ui.settingsStrategyDraft = s.autoRefreshStrategy === "interval" ? "interval" : "smart";
     $("#set-active-interval").value = String(
       Number.isInteger(s.autoRefreshActiveIntervalMin) ? s.autoRefreshActiveIntervalMin : 10
@@ -1985,6 +2342,7 @@
     syncSettingsLaunchArgs();
     syncSettingsRefreshStrategy();
     openModal($("#dialog-settings"));
+    loadCacheStats();
   }
 
   async function submitSettingsForm(ev) {
@@ -2004,6 +2362,7 @@
       desktopLaunchArgs: $("#set-launch-args").value.trim(),
       autoRefreshEnabled: enabled,
       autoRefreshStrategy: strategy,
+      openUrlIncognito: $("#set-open-incognito").checked,
     };
     if (enabled && strategy === "interval") {
       body.autoRefreshActiveIntervalMin = refreshCheck.activeMin;
@@ -2394,6 +2753,26 @@
     $("#btn-settings").addEventListener("click", openSettingsDialog);
 
     $("#btn-save-settings").addEventListener("click", submitSettingsForm);
+    $("#btn-clear-cache").addEventListener("click", async () => {
+      const btn = $("#btn-clear-cache");
+      btn.disabled = true;
+      btn.textContent = "清理中…";
+      try {
+        const res = await api("api/cache/clear", { method: "POST", body: {} });
+        renderCacheStats(res.after);
+        toast(
+          res.freedBytes > 0
+            ? `已清理 ${fmtBytes(res.freedBytes)} 隔离缓存（账号与凭据未受影响）`
+            : "暂无可清理的隔离缓存",
+          "ok"
+        );
+      } catch (err) {
+        toast(`清理缓存失败: ${err.message}`, "err");
+        btn.disabled = false;
+      } finally {
+        btn.textContent = "清理缓存";
+      }
+    });
     $("#set-launch-args").addEventListener("input", () => syncSettingsLaunchArgs({ showError: false }));
     $("#set-launch-args").addEventListener("blur", () => syncSettingsLaunchArgs({ showError: true }));
     $("#set-launch-args").addEventListener("keydown", (ev) => {
@@ -2613,8 +2992,43 @@
     }
     $("#local-sources-box").addEventListener("change", syncLocalImportButton);
 
-    // 全局处理沙盒内无法直接 target=_blank 的外部链接与复制按钮
+    // 全局处理沙盒内无法直接 target=_blank 的外部链接、验证链接自动换新与复制按钮
     document.addEventListener("click", async (e) => {
+      const verifyOpenNormalBtn = e.target.closest("[data-verify-open-normal]");
+      if (verifyOpenNormalBtn) {
+        e.preventDefault();
+        if (verifyOpenNormalBtn.getAttribute("aria-disabled") === "true") return;
+        await handleAccountVerifyAction(verifyOpenNormalBtn.dataset.verifyOpenNormal, "open", { incognito: false });
+        return;
+      }
+      const verifyOpenIncBtn = e.target.closest("[data-verify-open-incognito]");
+      if (verifyOpenIncBtn) {
+        e.preventDefault();
+        if (verifyOpenIncBtn.getAttribute("aria-disabled") === "true") return;
+        await handleAccountVerifyAction(verifyOpenIncBtn.dataset.verifyOpenIncognito, "open", { incognito: true });
+        return;
+      }
+      const verifyOpenBtn = e.target.closest("[data-verify-open]");
+      if (verifyOpenBtn) {
+        e.preventDefault();
+        if (verifyOpenBtn.getAttribute("aria-disabled") === "true") return;
+        await handleAccountVerifyAction(verifyOpenBtn.dataset.verifyOpen, "open");
+        return;
+      }
+      const verifyCopyBtn = e.target.closest("[data-verify-copy]");
+      if (verifyCopyBtn) {
+        e.preventDefault();
+        if (verifyCopyBtn.getAttribute("aria-disabled") === "true") return;
+        await handleAccountVerifyAction(verifyCopyBtn.dataset.verifyCopy, "copy");
+        return;
+      }
+      const verifyRefBtn = e.target.closest("[data-verify-refresh]");
+      if (verifyRefBtn) {
+        e.preventDefault();
+        if (verifyRefBtn.getAttribute("aria-disabled") === "true") return;
+        await handleAccountVerifyAction(verifyRefBtn.dataset.verifyRefresh, "refresh");
+        return;
+      }
       const openBtn = e.target.closest("[data-open-url]");
       if (openBtn) {
         e.preventDefault();
@@ -2630,12 +3044,18 @@
     });
 
     $("#dialog-add").addEventListener("close", cancelPendingLogin);
+    $("#dialog-detail").addEventListener("close", () => { ui.detailAccountId = ""; });
 
     $("#btn-do-local-import").addEventListener("click", doLocalImport);
     $("#btn-retry-login").addEventListener("click", startOfficialLogin);
 
     $("#btn-open-login-url").addEventListener("click", () => {
-      openExternalUrl($("#login-url").value);
+      openExternalUrl($("#login-url").value, { incognito: false });
+      $("#login-code")?.focus();
+    });
+
+    $("#btn-open-login-incognito").addEventListener("click", () => {
+      openExternalUrl($("#login-url").value, { incognito: true });
       $("#login-code")?.focus();
     });
 
@@ -2655,7 +3075,7 @@
       }
       const btn = $("#btn-finish-login");
       btn.disabled = true;
-      btn.textContent = "正在验证并拉取额度…";
+      btn.textContent = "正在完成授权…";
       try {
         const sess = ui.loginSession;
         const res = await api("api/accounts/login/finish", {
@@ -2669,9 +3089,13 @@
         ui.loginSession = null;
         loginReqGen++;
         ui.state = res.state;
+        if (typeof res.state?.stateVersion === "number") ui.stateVersion = res.state.stateVersion;
         $("#dialog-add").close();
         renderAll();
-        toast(`已添加账号 ${res.email}`, "ok");
+        toast(`已添加账号 ${res.email}，正在后台刷新额度与档位…`, "ok");
+        if (res.accountId && res.needRefresh !== false) {
+          doRefreshIds([res.accountId], { silentStartToast: true });
+        }
       } catch (err) {
         toast(err.message, "err");
       } finally {
@@ -2973,6 +3397,41 @@
         } catch (err) {
           toast(err.message, "err");
         }
+      }
+    });
+
+    $("#recycle-search")?.addEventListener("input", (e) => {
+      ui.recycleSearch = e.target.value || "";
+      renderRecycleModal();
+    });
+    $("#btn-bin-restore-all")?.addEventListener("click", async () => {
+      const cnt = (ui.state?.recycleBin || []).length;
+      if (!cnt) return;
+      try {
+        const res = await api("api/recycle-bin/restore", { method: "POST", body: { all: true } });
+        ui.state = res.state;
+        if (typeof res.state?.stateVersion === "number") ui.stateVersion = res.state.stateVersion;
+        renderRecycleModal();
+        renderAll();
+        toast(`已恢复 ${res.restoredCount || cnt} 个账号`, "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    $("#btn-bin-purge-all")?.addEventListener("click", async () => {
+      const cnt = (ui.state?.recycleBin || []).length;
+      if (!cnt) return;
+      const c = await askConfirm("清空回收站", `确定彻底删除回收站内全部 ${cnt} 个账号？此操作无法恢复。`, { okText: "清空回收站" });
+      if (c !== "ok") return;
+      try {
+        const res = await api("api/recycle-bin/purge", { method: "POST", body: { all: true } });
+        ui.state = res.state;
+        if (typeof res.state?.stateVersion === "number") ui.stateVersion = res.state.stateVersion;
+        renderRecycleModal();
+        renderAll();
+        toast(`已清空回收站（彻底删除 ${res.purgedCount || cnt} 个账号）`, "ok");
+      } catch (err) {
+        toast(err.message, "err");
       }
     });
 
