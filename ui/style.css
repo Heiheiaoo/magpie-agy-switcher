@@ -2315,6 +2315,7 @@ body.has-selection .refresh-island { bottom: 48px; }
   min-width: 0;
 }
 
+.setting-toggle[hidden] { display: none; }
 .setting-toggle {
   display: flex;
   align-items: center;

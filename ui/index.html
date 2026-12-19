@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="agy-switcher-key" content="__AGY_SWITCHER_TOKEN_PLACEHOLDER__">
   <title>AGY</title>
-  <link rel="stylesheet" href="style.css?v=71">
+  <link rel="stylesheet" href="style.css?v=72">
 </head>
 <body>
   <div class="app-shell">
@@ -518,6 +518,16 @@
         <input id="set-open-incognito" name="openUrlIncognito" type="checkbox" switch class="setting-switch">
       </label>
 
+      <div id="set-hot-reload-divider" class="setting-divider" aria-hidden="true"></div>
+
+      <label id="set-hot-reload-row" class="setting-toggle" for="set-hot-reload">
+        <span class="setting-toggle-copy">
+          <strong>切号时保留窗口热重载后台服务（实验性）</strong>
+          <small>仅 macOS 生效：尝试只重启受托管的 <code>language_server</code> 子进程；失败时自动回退为重启桌面端。</small>
+        </span>
+        <input id="set-hot-reload" name="hotReloadService" type="checkbox" switch class="setting-switch">
+      </label>
+
       <div class="setting-divider" aria-hidden="true"></div>
 
       <div class="cache-row">
@@ -528,6 +538,18 @@
         <button type="button" id="btn-clear-cache" class="btn secondary">清理缓存</button>
       </div>
 
+      <div class="setting-divider" aria-hidden="true"></div>
+
+      <details id="set-diag-details" class="raw-diag">
+        <summary>最近切号诊断日志（已脱敏）</summary>
+        <div class="raw-diag-body">
+          <pre id="set-diag-pre" class="raw-diag-pre">暂无切号诊断记录</pre>
+          <div class="raw-diag-ops">
+            <button type="button" class="mini-btn" id="btn-copy-switch-diag">复制诊断日志</button>
+          </div>
+        </div>
+      </details>
+
       <div class="modal-actions">
         <button type="button" class="btn secondary" data-close>取消</button>
         <button type="button" id="btn-save-settings" class="btn primary">保存设置</button>
@@ -535,6 +557,6 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=71"></script>
+  <script src="app.js?v=72"></script>
 </body>
 </html>

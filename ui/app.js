@@ -1102,13 +1102,22 @@
 
   let snapshotSyncTimer = null;
   let pointerPressedInPage = false;
+  let lastFocusSyncAt = 0;
 
-  async function syncSnapshotFromServer({ skipNoopRender = false } = {}) {
-    if (!ui.state?.settings?.autoRefreshEnabled) return;
+  async function syncSnapshotFromServer({ skipNoopRender = false, force = false } = {}) {
+    if (!force && !ui.state?.settings?.autoRefreshEnabled) return;
     if (document.visibilityState !== "visible") return;
     if (pointerPressedInPage || ui.patrol || ui.switchingId || ui.verifyingIds.size > 0 || document.body.classList.contains("is-reordering")) return;
+    if (force) {
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 3000) return;
+      lastFocusSyncAt = now;
+    }
     try {
-      const qs = ui.stateVersion > 0 ? `?since=${encodeURIComponent(ui.stateVersion)}` : "";
+      const params = new URLSearchParams();
+      if (ui.stateVersion > 0) params.set("since", String(ui.stateVersion));
+      if (force) params.set("force", "1");
+      const qs = params.toString() ? `?${params.toString()}` : "";
       const snap = await api(`api/accounts/snapshot${qs}`);
       if (snap?.version) ui.stateVersion = snap.version;
       if (pointerPressedInPage || ui.patrol || ui.switchingId || ui.verifyingIds.size > 0 || document.body.classList.contains("is-reordering")) return;
@@ -1853,6 +1862,16 @@
         </label>
       `);
     }
+    if (ls.desktopFallback?.available) {
+      const slotText = Array.isArray(ls.desktopFallback.slots) ? ls.desktopFallback.slots.join(" / ") : "";
+      items.push(`
+        <label class="source-item source-pick">
+          <input type="checkbox" class="card-check" data-local-source="desktopFallback">
+          <div class="manage-row-info"><strong>Antigravity 桌面回退凭据</strong><small>${ls.desktopFallback.count} 个本地文件凭据${slotText ? `（${esc(slotText)}）` : ""}</small></div>
+          <span class="tier-tag pro">已发现</span>
+        </label>
+      `);
+    }
     if (!items.length) {
       items.push(`<div class="source-item"><div class="manage-row-info"><strong>未发现本机其他工具的账号目录</strong><small>可使用「官方 Google 登录」或「粘贴 Token / JSON」。</small></div></div>`);
     }
@@ -1935,6 +1954,7 @@
         <dt>Claude 周</dt><dd>${esc(fmtBucketDetail(q.claudeWeekly))}</dd>
         <dt>所属分组</dt><dd>${esc(groupName)}</dd>
         <dt>Refresh Token</dt><dd>${acc.hasRefreshToken ? "已保存" : "缺失"}</dd>
+        <dt>认证槽位</dt><dd>${acc.unified ? "Unified (8843)" : "Legacy (1071)"}</dd>
         <dt>Project ID</dt><dd>${esc(acc.projectId || "未记录")}</dd>
         <dt>上次刷新</dt><dd>${fmtDateTime(q.refreshedAt)}</dd>
         <dt>上次切号</dt><dd>${fmtDateTime(acc.lastSwitchedAt)}</dd>
@@ -2326,12 +2346,33 @@
     }
   }
 
+  function formatSwitchDiagLog() {
+    const list = (ui.state?.history || []).filter((h) => Array.isArray(h?.diag) && h.diag.length).slice(0, 5);
+    if (!list.length) return "暂无切号诊断记录";
+    return list.map((h) => {
+      const slot = h.targetSlot || "legacy";
+      const mode = h.hotReloaded ? "hot-reload" : (h.restartedApp ? "restart" : (h.launchedApp ? "launch" : "write-only"));
+      return `[${fmtDateTime(h.at)}] ${slot} · ${mode}\n` + h.diag.map((l) => `  ${l}`).join("\n");
+    }).join("\n\n");
+  }
+
   function openSettingsDialog() {
     const s = ui.state?.settings || {};
     $("#set-launch-args").value = s.desktopLaunchArgs || "";
     $("#set-launch-args").removeAttribute("aria-invalid");
     $("#set-auto-refresh").checked = Boolean(s.autoRefreshEnabled);
     $("#set-open-incognito").checked = Boolean(s.openUrlIncognito);
+    const hrRow = $("#set-hot-reload-row");
+    const hrDivider = $("#set-hot-reload-divider");
+    const hrSupported = ui.state?.capabilities?.hotReloadService !== false;
+    if (hrRow) hrRow.hidden = !hrSupported;
+    if (hrDivider) hrDivider.hidden = !hrSupported;
+    const hrEl = $("#set-hot-reload");
+    if (hrEl) hrEl.checked = Boolean(s.hotReloadService);
+    const diagPre = $("#set-diag-pre");
+    if (diagPre) diagPre.textContent = formatSwitchDiagLog();
+    const diagDetails = $("#set-diag-details");
+    if (diagDetails) diagDetails.open = false;
     ui.settingsStrategyDraft = s.autoRefreshStrategy === "interval" ? "interval" : "smart";
     $("#set-active-interval").value = String(
       Number.isInteger(s.autoRefreshActiveIntervalMin) ? s.autoRefreshActiveIntervalMin : 10
@@ -2363,6 +2404,7 @@
       autoRefreshEnabled: enabled,
       autoRefreshStrategy: strategy,
       openUrlIncognito: $("#set-open-incognito").checked,
+      hotReloadService: Boolean($("#set-hot-reload")?.checked),
     };
     if (enabled && strategy === "interval") {
       body.autoRefreshActiveIntervalMin = refreshCheck.activeMin;
@@ -2821,11 +2863,19 @@
     window.addEventListener("pointercancel", clearPointerPress, true);
     window.addEventListener("blur", clearPointerPress);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") syncSnapshotFromServer({ skipNoopRender: true });
+      if (document.visibilityState === "visible") syncSnapshotFromServer({ skipNoopRender: true, force: true });
     });
     window.addEventListener("focus", () => {
-      syncSnapshotFromServer({ skipNoopRender: true });
+      syncSnapshotFromServer({ skipNoopRender: true, force: true });
     });
+    const copyDiagBtn = $("#btn-copy-switch-diag");
+    if (copyDiagBtn) {
+      copyDiagBtn.addEventListener("click", async () => {
+        const text = formatSwitchDiagLog();
+        const ok = await copyText(text);
+        toast(ok ? "已复制脱敏切号诊断日志" : "复制失败，请手动选中复制", ok ? "ok" : "err");
+      });
+    }
 
     const toggleCurrentPageSelect = (checked) => {
       const visible = getPagedSlice(getFilteredAccounts()).pageItems;
