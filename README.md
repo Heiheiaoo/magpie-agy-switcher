@@ -51,6 +51,8 @@
 magpie plugin add magpie-agy-switcher
 ```
 
+也可在已安装 Magpie 的设备上直接打开插件详情页：[usemagpie.ai/p/magpie-agy-switcher](https://usemagpie.ai/p/magpie-agy-switcher)（或 `magpie://plugin?name=magpie-agy-switcher`）。
+
 安装并启用后，在 Magpie 顶部 / 侧边栏打开 **「AGY」** 页面即可使用。可在插件选项中修改 `port`（默认 `37429`）。
 
 ## 安全与本机读写边界
@@ -101,6 +103,8 @@ npm start
 ```sh
 magpie plugin add magpie-agy-switcher
 ```
+
+Or open the plugin sheet directly in Magpie: [usemagpie.ai/p/magpie-agy-switcher](https://usemagpie.ai/p/magpie-agy-switcher) (`magpie://plugin?name=magpie-agy-switcher`).
 
 ### Open Source & Acknowledgements
 
